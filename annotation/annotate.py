@@ -1,5 +1,5 @@
 """
-以 Claude API 標註 sample.py（民事，手冊 v0.6、prompt p6.0）或 sample_criminal.py（刑事，手冊 v0.10c、prompt p6.4c）
+以 Claude API 標註 sample.py（民事，手冊 v0.6、prompt p6.0）或 sample_criminal.py（刑事，手冊 v0.11c、prompt p6.5c）
 抽出的段落，寫入 annotations 表。
 刑民自動判斷：資料庫的 batch 全部以 criminal 開頭就用刑事的 prompt 與標籤，否則用民事；也可用 --domain 指定。
 
@@ -147,6 +147,8 @@ def parse_response(raw: str, para: str, valid_labels=LABELS_CIVIL, valid_polarit
         quote = item.get("quote") or ""
         valid = 1 if code == "NONE" else int(resolve_quote(quote, para, code) is not None)
         polarity = check_polarity(code, item.get("polarity"), valid_polarity, by_label)
+        if domain == "criminal" and code not in by_label and polarity and not polarity.startswith("INVALID:"):
+            polarity = None   # 刑事只有 EV 有傾向；其他標籤多填的傾向直接清掉（v0.10c 抽查：SENT 9034 填了「不利被告」）
         subtype = None
         if code == "EV":
             basis = item.get("basis")

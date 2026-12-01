@@ -54,8 +54,9 @@ QUOTE_VERDICTS = ("正確", "錯誤")
 HEADERS = ["sample_id", "批次", "標籤", "傾向／方向", "引文", "完整範圍", "待標段落", "線索", "引文錨定（自動）",
            "判決結果比對", "判定", "引文判定", "備註"]
 COL = {h: i for i, h in enumerate(HEADERS)}
-# 刑事 v0.9c：RULE、SUB、PROC、ADM 在 v0.8c 已達標、規則沒改，只抽 10 個做回歸檢查；EV、EXP、SENT 規則有改，抽滿
-REGRESSION_CRIMINAL = {"RULE": 10, "SUB": 10, "PROC": 10, "ADM": 10}
+# 刑事：已達標、規則沒改的只抽 10 個做回歸檢查；規則有改的抽滿。
+# v0.11c：PROC 改回抽滿 25 個——隨機樣本約 12 段之外，由 PROC_C4 加抽的「不受理、免訴、撤回告訴」段落補上，驗證 C4
+REGRESSION_CRIMINAL = {"RULE": 10, "SUB": 10, "ADM": 10}
 
 
 def pick_version(con: sqlite3.Connection, domain: str, wanted: str = None) -> tuple:
@@ -227,7 +228,9 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
          "EV 的傾向是有利被告／不利被告／中性。"
          "v0.9c：法律效果段落裡的事實來源句（業據⋯⋯陳明在卷）不是 EV；只泛稱§57、一切情狀的量刑套語不是 SENT；"
          "物的性質、生理知識是 UNC、邏輯矛盾是 EV，講「人」的一般經驗才是 EXP。"
-         "EV、EXP、SENT 各抽 25 個；RULE、SUB、PROC、ADM 各 10 個（回歸檢查）。")
+         "v0.11c：鑑定數值套入法定標準是 SUB；保安處分的危險性判斷、必減免二選一有具體因素才是 SENT；"
+         "法律要件的固定公式（罪數、加重結果犯的預見可能性、猥褻定義）不是 EXP；上訴教示是 NONE。"
+         "EV、EXP、SENT、PROC 各抽 25 個（PROC 含不受理、免訴的加抽）；RULE、SUB、ADM 各 10 個（回歸檢查）。")
         if criminal else "RULE、CONCL 規則沒改，只抽 10 個做回歸檢查。",
         "EV 的「傾向／方向」後面括號是 basis（明示評價／依證據推論）。",
         "只判斷「標出來的對不對」，不用找漏標的。",

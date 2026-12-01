@@ -434,9 +434,9 @@ class TestV08cPrompt(unittest.TestCase):
         self.assertIn("前案紀錄表附卷可憑", s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")])  # 3. EV 反例
         self.assertIn("釋字第775號", s[s.index("【CL 判例援引】"):s.index("【PROC 程序處理】")])      # 6. CL
         exp = s[s.index("刑事補充"):s.index("== 判斷順序 ==")]
-        for text in ("罪數的固定公式", "只有標記詞", "否定一方的常情論證", "UNC", "本案事證明確"):  # 4、5
+        for text in ("法律要件的固定判斷公式", "只有標記詞", "否定一方的常情論證", "UNC", "本案事證明確"):  # 4、5
             self.assertIn(text, exp)
-        for text in ("累犯分兩步", "罪數的固定公式", "釋字第775號"):
+        for text in ("累犯分兩步", "法律要件的固定判斷公式", "釋字第775號"):
             self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
 
 
@@ -466,7 +466,7 @@ class TestV09c(unittest.TestCase):
             with closing(sqlite3.connect(cases)) as con:
                 con.execute("UPDATE full_text SET text = ? WHERE text != ''", (text,))
                 con.commit()
-            meta = build_criminal(cases, db, n=10, seed=3, n_cue=5)
+            meta = build_criminal(cases, db, n=10, seed=3, n_cue=5, cue_labels=("EXP",))
             self.assertEqual(meta["by_batch"], {"criminal-random": 10, "criminal-cue:EXP": 5})
             for batch, para in read(db, "SELECT batch, para_text FROM paragraphs WHERE batch LIKE 'criminal-cue:%'"):
                 self.assertRegex(para, CUE["EXP"])
@@ -518,6 +518,41 @@ class TestV010c(unittest.TestCase):
                 con.execute(INSERT, (9001, "m", 1, "SUB", None, "q", None, 1, None, "v0.9c", "p6.3c", "{}", "t"))
                 self.assertEqual(pick_version(con, "criminal"), ("v0.9c", "p6.3c"))          # 最近一次
                 self.assertEqual(pick_version(con, "criminal", "p6.2c"), ("v0.8c", "p6.2c"))  # 指定
+
+
+class TestV011c(unittest.TestCase):
+    """v0.11c：EV、SENT、EXP 的新反例；上訴教示；刑事非 EV 標籤的傾向清掉；PROC_C4 加抽。"""
+
+    def test_prompt_rules(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        sent = s[s.index("【SENT 量刑審酌】"):s.index("【EV 證據評價】")]
+        self.assertIn("必減免條文", sent)
+        self.assertIn("只預告", sent)
+        ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        for text in ("鑑定、檢驗的數值", "保安處分的危險性判斷", "EV 的引文"):
+            self.assertIn(text, ev)
+        exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
+        for text in ("加重結果犯", "猥褻的定義", "衡情並未有裁量濫用", "EXP＋EV", "EXP 的引文要包含常情的「內容」"):
+            self.assertIn(text, exp)
+        self.assertIn("上訴教示", s[s.index("【NONE 無論證】"):])
+        for text in ("必減免條文", "上訴教示", "加重結果犯"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_criminal_polarity_only_on_ev(self):
+        from annotation.annotate import parse_response
+        para = "爰審酌被告犯後坦承犯行，兼衡其智識程度等一切情狀，量處如主文所示之刑。足認被告之自白與事實相符，堪予採信。"
+        raw = json.dumps({"labels": [
+            {"code": "SENT", "polarity": "不利被告", "quote": "爰審酌被告犯後坦承犯行，兼衡其智識程度等一切情狀"},
+            {"code": "EV", "polarity": "不利被告", "basis": "明示評價", "quote": "足認被告之自白與事實相符，堪予採信"}]},
+            ensure_ascii=False)
+        rows = {r[0]: r[1] for r in parse_response(raw, para, domain="criminal")}
+        self.assertEqual(rows, {"SENT": None, "EV": "不利被告"})
+
+    def test_proc_c4_cue(self):
+        self.assertRegex("告訴人已撤回告訴，應諭知不受理之判決", CUE["PROC_C4"])
+        self.assertNotRegex("本院裁定進行簡式審判程序", CUE["PROC_C4"])
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        self.assertNotIn("PROC", REGRESSION_CRIMINAL)                   # PROC 抽滿，才放得進 C4 的加抽
 
 
 if __name__ == "__main__":
