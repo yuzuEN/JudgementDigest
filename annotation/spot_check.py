@@ -58,7 +58,9 @@ COL = {h: i for i, h in enumerate(HEADERS)}
 # 刑事：已達標、規則沒改的只抽 10 個做回歸檢查；規則有改的抽滿。
 # v0.11c：PROC 抽滿，由 PROC_C4 加抽補上，驗證 C4（不受理 10/10）。
 # v0.12c：EV、EXP、SUB 規則有改；SENT 在 v0.11c 達標、規則沒改 → 回歸；PROC 抽滿，放得進 PROC_302（免訴）的加抽
-REGRESSION_CRIMINAL = {"RULE": 10, "SENT": 10, "ADM": 10}
+# v0.13c：EV（不另拆 EV）、SUB（結果套入要件）抽滿；PROC 抽滿，繼續累積免訴；EXP 不顯示、只做回歸；
+#         SENT、RULE、ADM 回歸（ADM 只補一句抽象見解的規則）
+REGRESSION_CRIMINAL = {"RULE": 10, "SENT": 10, "ADM": 10, "EXP": 10}
 
 
 def pick_version(con: sqlite3.Connection, domain: str, wanted: str = None) -> tuple:
@@ -235,7 +237,9 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
          "v0.12c：計算結果套入法定標準是 SUB；緩刑段落只列要件事實來源不另標；EV 引文要取到評價句；"
          "EV 傾向：採信控方證人 → 不利被告；「衡諸常情」接法律名詞的定義（兇器、侮辱）是 SUB；"
          "針對特定被害人的情緒推理是 EV；市場行情是 UNC。"
-         "EV、EXP、SUB、PROC 各抽 25 個（PROC 含免訴的加抽）；RULE、SENT、ADM 各 10 個（回歸檢查）。")
+         "v0.13c：同一段已標 SUB 或 SENT 時，只列事實來源、套入鑑定或身分文件結果、認定量刑因素（含§59、減免、自首段落）不另標 EV；"
+         "在不同證據之間取捨、推出有爭議的事實（自首時是否已發覺）仍是 EV；只引用抽象見解、還沒套到本案證據不是 ADM。"
+         "EV、SUB、PROC 各抽 25 個（PROC 含免訴的加抽，可能抽不滿）；RULE、SENT、ADM、EXP 各 10 個（回歸檢查）。")
         if criminal else "RULE、CONCL 規則沒改，只抽 10 個做回歸檢查。",
         "EV 的「傾向／方向」後面括號是 basis（明示評價／依證據推論）。",
         "只判斷「標出來的對不對」，不用找漏標的。",

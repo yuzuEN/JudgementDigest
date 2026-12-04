@@ -110,7 +110,7 @@ artifacts/annotation_civil_v4/          （v0.3 在 annotation_civil_v1/、v0.4 
 
 ## 刑事（試做）
 
-刑事和 v0.6 不同的規則寫在 `刑事論點標註手冊_v0.12c.md`。刑事有自己的版本號（`PROMPT_VERSION_CRIMINAL`），改刑事 prompt 不影響民事 p6.0 的資料：
+刑事和 v0.6 不同的規則寫在 `刑事論點標註手冊_v0.13c.md`。刑事有自己的版本號（`PROMPT_VERSION_CRIMINAL`），改刑事 prompt 不影響民事 p6.0 的資料：
 
 | 版本 | 資料夾 | 說明 |
 |---|---|---|
@@ -121,27 +121,29 @@ artifacts/annotation_civil_v4/          （v0.3 在 annotation_civil_v1/、v0.4 
 | 手冊 v0.10c、p6.4c | `annotation_criminal_v4/` | C7 的「沒有證據 → SUB」只限沒收；標錯資料庫的防呆（`--allow-mixed`）；抽查可指定 `--prompt-version` |
 | 手冊 v0.11c、p6.5c | `annotation_criminal_v5/` | 鑑定數值、保安處分、必減免二選一；EXP 排除法律要件的固定公式；上訴教示 → NONE；加抽 PROC_C4（不受理、免訴） |
 | 手冊 v0.12c、p6.6c | `annotation_criminal_v6/` | 計算結果 → SUB；緩刑要件句不另標；EV 引文與傾向；EXP 補侮辱、兇器公式；相容漢字、SENT 上限 600 字；加抽 PROC_302（免訴） |
+| 手冊 v0.13c、p6.7c | `annotation_criminal_v7/` | 同一段已標 SUB／SENT 時，事實前提不另拆 EV；§59、減免、自首段落；鑑定、身分文件結果套入要件 → SUB；抽象見解不是 ADM；分段不在引號裡切 |
 
 抽樣從刑事判決導讀取「證據」「論罪科刑」段落（和後端導讀頁同一種分段：有 `full_text` 遮名原文包就當場分段，否則讀舊版 `guides` 表），每件判決一段。
 判決本文到署名（「以上正本證明與原本無異」）或第一個檢察官書類段落為止，後面的都不抽（v0.8c）。
 `--cue-n` 另外為 `--cue-labels` 指定的標籤各加抽幾件有線索的段落（batch＝`criminal-cue:EXP` 等），只用來估精確度
-（v0.8c 加抽 PROC、ADM，都已達標；v0.9c 只加抽 EXP；v0.11c 加抽 EXP、PROC_C4；v0.12c 加抽 EXP、PROC_302）：
+（v0.8c 加抽 PROC、ADM，都已達標；v0.9c 只加抽 EXP；v0.11c 加抽 EXP、PROC_C4；v0.12c、v0.13c 加抽 EXP、PROC_302）：
 
 ```bash
 bash scripts/sync_criminal_models.sh                       # 先下載刑事檢索庫（retrieval_criminal_v1）
 python -m annotation.sample_criminal --n 300 --cue-n 30 --exclude \
     artifacts/annotation_criminal_v1/annotation.sqlite artifacts/annotation_criminal_v2/annotation.sqlite \
     artifacts/annotation_criminal_v3/annotation.sqlite artifacts/annotation_criminal_v4/annotation.sqlite \
-    artifacts/annotation_criminal_v5/annotation.sqlite     # → artifacts/annotation_criminal_v6/annotation.sqlite
-python -m annotation.annotate --db artifacts/annotation_criminal_v6/annotation.sqlite --run-no 1 --limit 1
-python -m annotation.annotate --db artifacts/annotation_criminal_v6/annotation.sqlite --run-no 1   # 2、3 同
-python -m annotation.spot_check export --db artifacts/annotation_criminal_v6/annotation.sqlite \
-    --out artifacts/annotation_criminal_v6/抽查表_刑事_v0.12c.xlsx
+    artifacts/annotation_criminal_v5/annotation.sqlite artifacts/annotation_criminal_v6/annotation.sqlite
+    # → artifacts/annotation_criminal_v7/annotation.sqlite
+python -m annotation.annotate --db artifacts/annotation_criminal_v7/annotation.sqlite --run-no 1 --limit 1
+python -m annotation.annotate --db artifacts/annotation_criminal_v7/annotation.sqlite --run-no 1   # 2、3 同
+python -m annotation.spot_check export --db artifacts/annotation_criminal_v7/annotation.sqlite \
+    --out artifacts/annotation_criminal_v7/抽查表_刑事_v0.13c.xlsx
 ```
 
 `annotate.py` 看到 batch 是 `criminal-` 開頭就自動改用刑事的 prompt、標籤與版本號（也可用 `--domain criminal`）；
 抽查表的分頁換成 RULE、SUB、SENT、EV、PROC、ADM、EXP，每類抽 25 個，隨機樣本不夠時從加抽批補；
-已達標、規則沒改的標籤只抽 10 個做回歸檢查（v0.12c：RULE、SENT、ADM；`--full` 改回每類抽滿）；
+已達標、規則沒改的標籤只抽 10 個做回歸檢查（v0.13c：RULE、SENT、ADM、EXP；`--full` 改回每類抽滿）；
 標籤比例只算隨機樣本（`criminal-random`）。`spot_check.py` 依資料庫裡實際的 prompt 版本匯出，所以舊版的資料庫照樣能匯出。
 
 ## 驗證方式與目前的結果

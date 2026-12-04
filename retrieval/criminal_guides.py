@@ -190,21 +190,35 @@ def _split_points(text: str) -> List[int]:
 
 
 def _cut_at(p: str, max_len: int) -> int:
-    """長段落在哪裡切：max_len 以內、超過三分之一處，依序找句號、分號、逗號、頓號（證據清單逐項用頓號列）；括號（）〔〕裡的不算
-    ——證據清單的頁碼、文號常在括號裡用逗號隔開（「（相字第442號卷第57頁背面，偵字第14191號卷一第26頁）」），
-    切在那裡，下一段會從「偵字第14191號卷一第26頁）」開始（v0.11c 抽查 EV 9133、9165）。括號外都找不到才照舊。"""
-    depth, outside = 0, []
+    """長段落在哪裡切：max_len 以內、超過三分之一處，依序找句號、分號、逗號、頓號（證據清單逐項用頓號列）。
+    切點分三層，前一層找不到才用下一層：
+      1. 括號（）〔〕外、而且引號「」『』外
+      2. 括號外（v0.12c）
+      3. 任何地方（v0.11c 以前）
+    括號：證據清單的頁碼、文號常在括號裡用逗號隔開（「（相字第442號卷第57頁背面，偵字第14191號卷一第26頁）」），
+    切在那裡，下一段會從「偵字第14191號卷一第26頁）」開始（v0.11c 抽查 EV 9133、9165）。
+    引號：引用的證詞常有好幾句，切在引號裡的句號，下一段會從「」⋯⋯」開始（v0.12c 抽查 EXP 9164）。
+    引號本身超過 max_len，或原文漏了「」」，第 1 層找不到，退回第 2 層，和 v0.12c 一樣。"""
+    paren = quote = 0
+    outside, outside_paren = [], []
     for i, ch in enumerate(p[:max_len]):
         if ch in "（(〔":
-            depth += 1
+            paren += 1
         elif ch in "）)〕":
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            outside.append((i, ch))
-    for marks in ("。", "；", "，", "、"):
-        for i, ch in reversed(outside):
-            if ch in marks and i > max_len // 3:
-                return i + 1
+            paren = max(0, paren - 1)
+        elif ch in "「『":
+            quote += 1
+        elif ch in "」』":
+            quote = max(0, quote - 1)
+        elif paren == 0:
+            outside_paren.append((i, ch))
+            if quote == 0:
+                outside.append((i, ch))
+    for candidates in (outside, outside_paren):
+        for marks in ("。", "；", "，", "、"):
+            for i, ch in reversed(candidates):
+                if ch in marks and i > max_len // 3:
+                    return i + 1
     return next((c + 1 for mark in "。；，" if (c := p.rfind(mark, 0, max_len)) > max_len // 3), max_len)
 
 

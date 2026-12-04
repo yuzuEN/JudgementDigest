@@ -530,7 +530,7 @@ class TestV011c(unittest.TestCase):
         self.assertIn("必減免條文", sent)
         self.assertIn("只預告", sent)
         ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
-        for text in ("鑑定、檢驗的數值", "保安處分的危險性判斷", "EV 的引文"):
+        for text in ("鑑定、檢驗、計算的結果", "保安處分的危險性判斷", "EV 的引文"):   # v0.13c 合併成一條
             self.assertIn(text, ev)
         exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
         for text in ("加重結果犯", "猥褻的定義", "衡情並未有裁量濫用", "EXP＋EV", "EXP 的引文要包含常情的「內容」"):
@@ -601,7 +601,49 @@ class TestV012c(unittest.TestCase):
         from annotation.spot_check import REGRESSION_CRIMINAL
         self.assertRegex("被告犯罪後之法律已廢止其刑罰，應諭知免訴之判決", CUE["PROC_302"])
         self.assertNotRegex("告訴人已撤回告訴，應諭知不受理之判決", CUE["PROC_302"])
-        self.assertEqual(REGRESSION_CRIMINAL, {"RULE": 10, "SENT": 10, "ADM": 10})
+        self.assertIn("SENT", REGRESSION_CRIMINAL)                     # SENT 在 v0.11c 達標，之後只做回歸
+
+
+class TestV013c(unittest.TestCase):
+    """v0.13c：同一段已標 SUB／SENT 時事實前提不另拆 EV；§59、減免、自首；結果套入要件；抽象見解不是 ADM；EXP 例子。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+
+    def test_no_extra_ev_for_premises(self):
+        for text in ("不要另外拆出一筆 EV", "逐筆檢查 EV", "第18條第4項之規定減免被告之刑", "益見被告本案製造毒品之數量甚鉅",
+                     "與檢察事務官電詢告訴人之紀錄內容相符", "甲女為未滿12歲之兒童", "列管之手指虎"):
+            self.assertIn(text, self.ev)
+        # 仍另標 EV 的反例：自首時是否已發覺、用評價用語認定犯罪事實
+        self.assertIn("警方尚無客觀證據可合理懷疑", self.ev)
+        self.assertIn("就算同一段後面有「核被告所為，係犯⋯⋯」", self.ev)
+
+    def test_scope_and_results_into_elements(self):
+        self.assertIn("酌量減輕（§59）、自首、各種減輕或免除其刑", self.ev)
+        self.assertIn("身分文件記載的事實", self.ev)
+        self.assertIn("論罪的段落也一樣", self.ev)
+
+    def test_adm_and_exp(self):
+        adm = self.s[self.s.index("【ADM 證據能力】"):self.s.index("【UNC 不爭執事項】")]
+        self.assertIn("RULE＋CL，不標 ADM", adm)
+        exp = self.s[self.s.index("刑事補充"):self.s.index("【NONE 無論證】")]
+        for text in ("顯與經驗法則有違", "要死一起死", "布簾內之按摩床位"):
+            self.assertIn(text, exp)
+
+    def test_civil_untouched(self):
+        for text in ("不要另外拆出一筆 EV", "列管之手指虎", "RULE＋CL，不標 ADM", "布簾內之按摩床位"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_versions_and_sampling(self):
+        from annotation.sample_criminal import OUT_NAME
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.13c", "p6.7c"))
+        self.assertEqual(OUT_NAME, "annotation_criminal_v7")
+        self.assertEqual(REGRESSION_CRIMINAL, {"RULE": 10, "SENT": 10, "ADM": 10, "EXP": 10})
+        for label in ("EV", "SUB", "PROC"):
+            self.assertNotIn(label, REGRESSION_CRIMINAL)                # 規則有改或要累積免訴，抽滿
 
 
 if __name__ == "__main__":

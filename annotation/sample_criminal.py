@@ -19,7 +19,7 @@
   - batch 寫成 criminal-random，annotate.py 看到就自動改用刑事的 prompt 與標籤
   - 加抽（v0.8c）：隨機樣本裡太少的標籤，另外從有線索的段落各抽 --cue-n 件，batch＝criminal-cue:PROC 等；
     --cue-labels 指定要加抽哪幾類（v0.8c 加抽 PROC、ADM，都已達標；v0.9c 只加抽 EXP；v0.11c 加抽 EXP、PROC_C4；
-    v0.12c 加抽 EXP、PROC_302）。
+    v0.12c、v0.13c 加抽 EXP、PROC_302）。
     加抽批只用來估精確度（抽查表在隨機樣本不夠時從這裡補），不能拿來估標籤比例；spot_check 的比例只算 criminal-random
 """
 import argparse
@@ -39,8 +39,9 @@ import config  # noqa: E402
 from annotation.sample import CONTEXT, MIN_LEN, SCHEMA, position_of, used_case_ids  # noqa: E402
 from retrieval.criminal_guides import segment  # noqa: E402
 
-# v1：p6.0 試做（含附件 bug）；v2：p6.1c；v3：p6.2c；v4：p6.4c；v5：p6.5c；v6 起 p6.6c，抽樣時用 --exclude 排除先前各輪用過的判決
-OUT_NAME = "annotation_criminal_v6"
+# v1：p6.0 試做（含附件 bug）；v2：p6.1c；v3：p6.2c；v4：p6.4c；v5：p6.5c；v6：p6.6c；v7 起 p6.7c，
+# 抽樣時用 --exclude 排除先前各輪用過的判決（以 case_id 整件排除，分段程式改了也不會重複抽到）
+OUT_NAME = "annotation_criminal_v7"
 CASES_NAME = "retrieval_criminal_v1"
 FIRST_ID = 9001            # 刑事從 9001 起，和民事的 sample_id 分開
 FUNCTIONS = ("evidence", "court")
@@ -203,7 +204,7 @@ def main():
     ap.add_argument("--cases", type=Path, default=config.ARTIFACTS_DIR / CASES_NAME / "cases.sqlite")
     ap.add_argument("--out", type=Path, default=config.ARTIFACTS_DIR / OUT_NAME / "annotation.sqlite")
     ap.add_argument("--n", type=int, default=300, help="抽幾件判決（每件一段）")
-    ap.add_argument("--seed", type=int, default=20261203)
+    ap.add_argument("--seed", type=int, default=20261204)
     ap.add_argument("--cue-n", type=int, default=30, help="每個加抽標籤各抽幾件有線索的段落（0＝不加抽）")
     ap.add_argument("--cue-labels", nargs="+", default=["EXP", "PROC_302"], choices=sorted(CUE),
                     help="要加抽的線索（預設 EXP 與 PROC_302〔免訴〕；PROC、ADM 在 v0.8c 已達標，不受理在 v0.11c 驗證過）")

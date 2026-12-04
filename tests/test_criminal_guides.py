@@ -215,6 +215,43 @@ class TestLongEvidenceList(unittest.TestCase):
         self.assertEqual("".join(parts), text)
 
 
+
+class TestLongQuotedTestimony(unittest.TestCase):
+    """v0.13c：長段落不在「」『』引號裡切（v0.12c 抽查 EXP 9164 從「」⋯⋯」開始）。"""
+
+    def test_prefers_cut_outside_quotes(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 250 + "。" + "被告供稱：「" + "乙" * 100 + "。" + "丙" * 300 + "」等語。" + "丁" * 200
+        cut = _cut_at(text, 600)
+        self.assertEqual(text[cut - 1], "。")
+        self.assertTrue(text[cut:].startswith("被告供稱：「"))
+
+    def test_long_quote_falls_back_to_v012c(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 100 + "被告供稱：「" + ("乙" * 90 + "。") * 10 + "」"      # 引號本身超過 600 字
+        cut = _cut_at(text, 600)
+        self.assertEqual(text[cut - 1], "。")
+        self.assertGreater(cut, 200)
+
+    def test_unclosed_quote_does_not_block_cutting(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 250 + "，證人稱「" + ("乙" * 50 + "。") * 10                # 原文漏了「」」
+        self.assertIn(text[_cut_at(text, 600) - 1], "。，")
+
+    def test_parentheses_rule_kept(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 300 + "。" + "（偵字第1號卷第2頁，偵字第3號卷第4頁" + "乙" * 300 + "）"
+        self.assertEqual(_cut_at(text, 600), 301)
+
+    def test_no_paragraph_starts_with_closing_quote(self):
+        from retrieval.criminal_guides import _paragraphs
+        text = ("甲" * 200 + "。" + "被告於本院供稱：「" + ("乙" * 60 + "。") * 4 + "」等語，" + "丙" * 150 + "。") * 3
+        parts = _paragraphs(text, max_len=600)
+        self.assertEqual("".join(parts), text)
+        for part in parts:
+            self.assertFalse(part.startswith(("」", "』")), part[:20])
+            self.assertLessEqual(len(part), 600)
+
 class TestSentences(unittest.TestCase):
     def verdict(self, text):
         return sentences([{"function": "verdict", "text": text, "part": None}])
