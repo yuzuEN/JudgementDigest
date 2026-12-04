@@ -189,6 +189,25 @@ def _split_points(text: str) -> List[int]:
     return points
 
 
+def _cut_at(p: str, max_len: int) -> int:
+    """長段落在哪裡切：max_len 以內、超過三分之一處，依序找句號、分號、逗號、頓號（證據清單逐項用頓號列）；括號（）〔〕裡的不算
+    ——證據清單的頁碼、文號常在括號裡用逗號隔開（「（相字第442號卷第57頁背面，偵字第14191號卷一第26頁）」），
+    切在那裡，下一段會從「偵字第14191號卷一第26頁）」開始（v0.11c 抽查 EV 9133、9165）。括號外都找不到才照舊。"""
+    depth, outside = 0, []
+    for i, ch in enumerate(p[:max_len]):
+        if ch in "（(〔":
+            depth += 1
+        elif ch in "）)〕":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            outside.append((i, ch))
+    for marks in ("。", "；", "，", "、"):
+        for i, ch in reversed(outside):
+            if ch in marks and i > max_len // 3:
+                return i + 1
+    return next((c + 1 for mark in "。；，" if (c := p.rfind(mark, 0, max_len)) > max_len // 3), max_len)
+
+
 def _paragraphs(text: str, max_len: int = 600) -> List[str]:
     """依段落編號切開（法條引文與列舉的款次不切，見 _split_points）；沒有編號的長段落，在句號處切成不超過 max_len 字的段。"""
     text = text or ""
@@ -207,8 +226,7 @@ def _paragraphs(text: str, max_len: int = 600) -> List[str]:
     out = []
     for p in parts:
         while len(p) > max_len:
-            # 先找句號，沒有再找分號、逗號，避免切在詞中間（「、林文豪」「頁）在卷可稽」）
-            cut = next((c + 1 for mark in "。；，" if (c := p.rfind(mark, 0, max_len)) > max_len // 3), max_len)
+            cut = _cut_at(p, max_len)
             out.append(p[:cut]); p = p[cut:]
         if p.strip():
             out.append(p)

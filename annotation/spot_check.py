@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
 from annotation.cues import CUES, INTEREST_SERVICE, quote_anchored  # noqa: E402
 from annotation.annotate import DOMAINS, detect_domain, resolve_quote  # noqa: E402
+from annotation.quotes import why_not_found  # noqa: E402
 from annotation.prompts_v6 import MANUAL_VERSION, PROMPT_VERSION  # noqa: E402
 from annotation.sample import OUT_NAME  # noqa: E402
 
@@ -55,8 +56,9 @@ HEADERS = ["sample_id", "批次", "標籤", "傾向／方向", "引文", "完整
            "判決結果比對", "判定", "引文判定", "備註"]
 COL = {h: i for i, h in enumerate(HEADERS)}
 # 刑事：已達標、規則沒改的只抽 10 個做回歸檢查；規則有改的抽滿。
-# v0.11c：PROC 改回抽滿 25 個——隨機樣本約 12 段之外，由 PROC_C4 加抽的「不受理、免訴、撤回告訴」段落補上，驗證 C4
-REGRESSION_CRIMINAL = {"RULE": 10, "SUB": 10, "ADM": 10}
+# v0.11c：PROC 抽滿，由 PROC_C4 加抽補上，驗證 C4（不受理 10/10）。
+# v0.12c：EV、EXP、SUB 規則有改；SENT 在 v0.11c 達標、規則沒改 → 回歸；PROC 抽滿，放得進 PROC_302（免訴）的加抽
+REGRESSION_CRIMINAL = {"RULE": 10, "SENT": 10, "ADM": 10}
 
 
 def pick_version(con: sqlite3.Connection, domain: str, wanted: str = None) -> tuple:
@@ -230,7 +232,10 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
          "物的性質、生理知識是 UNC、邏輯矛盾是 EV，講「人」的一般經驗才是 EXP。"
          "v0.11c：鑑定數值套入法定標準是 SUB；保安處分的危險性判斷、必減免二選一有具體因素才是 SENT；"
          "法律要件的固定公式（罪數、加重結果犯的預見可能性、猥褻定義）不是 EXP；上訴教示是 NONE。"
-         "EV、EXP、SENT、PROC 各抽 25 個（PROC 含不受理、免訴的加抽）；RULE、SUB、ADM 各 10 個（回歸檢查）。")
+         "v0.12c：計算結果套入法定標準是 SUB；緩刑段落只列要件事實來源不另標；EV 引文要取到評價句；"
+         "EV 傾向：採信控方證人 → 不利被告；「衡諸常情」接法律名詞的定義（兇器、侮辱）是 SUB；"
+         "針對特定被害人的情緒推理是 EV；市場行情是 UNC。"
+         "EV、EXP、SUB、PROC 各抽 25 個（PROC 含免訴的加抽）；RULE、SENT、ADM 各 10 個（回歸檢查）。")
         if criminal else "RULE、CONCL 規則沒改，只抽 10 個做回歸檢查。",
         "EV 的「傾向／方向」後面括號是 basis（明示評價／依證據推論）。",
         "只判斷「標出來的對不對」，不用找漏標的。",
@@ -274,7 +279,7 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
             anchored = quote_anchored(label, quote)
             anchored = "" if anchored is None else ("是" if anchored else "否")
             span = resolve_quote(quote, text, label) if quote else None
-            full = text[span[0]:span[1]] if span else "（找不到）"
+            full = text[span[0]:span[1]] if span else f"（找不到：{why_not_found(quote, text, label)}）"
             for j, v in enumerate([s, batch, label, pol, quote, full, text, hint, anchored, versus, None, None, None],
                                   start=1):
                 ws.cell(i, j, v).alignment = Alignment(wrap_text=True, vertical="top")

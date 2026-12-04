@@ -18,7 +18,8 @@
     之後要把引文對回刑事導讀頁，用 para_idx 加上引文在段內的位置即可
   - batch 寫成 criminal-random，annotate.py 看到就自動改用刑事的 prompt 與標籤
   - 加抽（v0.8c）：隨機樣本裡太少的標籤，另外從有線索的段落各抽 --cue-n 件，batch＝criminal-cue:PROC 等；
-    --cue-labels 指定要加抽哪幾類（v0.8c 加抽 PROC、ADM，都已達標；v0.9c 只加抽 EXP；v0.11c 加抽 EXP、PROC_C4）。
+    --cue-labels 指定要加抽哪幾類（v0.8c 加抽 PROC、ADM，都已達標；v0.9c 只加抽 EXP；v0.11c 加抽 EXP、PROC_C4；
+    v0.12c 加抽 EXP、PROC_302）。
     加抽批只用來估精確度（抽查表在隨機樣本不夠時從這裡補），不能拿來估標籤比例；spot_check 的比例只算 criminal-random
 """
 import argparse
@@ -38,8 +39,8 @@ import config  # noqa: E402
 from annotation.sample import CONTEXT, MIN_LEN, SCHEMA, position_of, used_case_ids  # noqa: E402
 from retrieval.criminal_guides import segment  # noqa: E402
 
-# v1：p6.0 試做（含附件 bug）；v2：p6.1c；v3：p6.2c；v4：p6.4c；v5 起 p6.5c，抽樣時用 --exclude 排除先前各輪用過的判決
-OUT_NAME = "annotation_criminal_v5"
+# v1：p6.0 試做（含附件 bug）；v2：p6.1c；v3：p6.2c；v4：p6.4c；v5：p6.5c；v6 起 p6.6c，抽樣時用 --exclude 排除先前各輪用過的判決
+OUT_NAME = "annotation_criminal_v6"
 CASES_NAME = "retrieval_criminal_v1"
 FIRST_ID = 9001            # 刑事從 9001 起，和民事的 sample_id 分開
 FUNCTIONS = ("evidence", "court")
@@ -66,6 +67,9 @@ CUE = {
     "ADM": re.compile(r"證據能力|傳聞|第159條之[1-5]|同意(?:作為|作|列為)證據|不得作為證據|得為證據|任意性"),
     # v0.11c：PROC 的抽查一直集中在簡式審判程序，v0.7c 補的不受理（§303）、免訴（§302）從沒抽到，另外專門加抽
     "PROC_C4": re.compile(r"不受理|免訴|撤回(?:其)?告訴"),
+    # v0.12c：v0.11c 的 PROC_C4 抽到 10 筆全是不受理，免訴（§302）一筆都沒有；只用免訴的線索再試一次。
+    # 語料裡可能很少：抽不滿時會掃過整個刑事檢索庫，比較慢
+    "PROC_302": re.compile(r"免訴|時效已(?:經)?完成|曾經判決確定|曾經大赦"),
 }
 
 
@@ -132,7 +136,7 @@ def paragraphs_of(src: sqlite3.Connection, case_id: int) -> tuple:
 
 
 def draw(src: sqlite3.Connection, n: int, seed: int, exclude: set = frozenset(), n_cue: int = 0,
-         cue_labels=("EXP", "PROC_C4")) -> tuple:
+         cue_labels=("EXP", "PROC_302")) -> tuple:
     """隨機排序有導讀段落的判決，依序取到 n 件有可標段落的；再接著往下，每個加抽標籤各取 n_cue 件有線索段落的。
     同一件判決只會被用一次。回傳 (單位列, 候選判決數)。"""
     ids = [i for i in candidates(src) if i not in exclude]
@@ -161,7 +165,7 @@ def draw(src: sqlite3.Connection, n: int, seed: int, exclude: set = frozenset(),
 
 
 def build_sample(cases_db: Path, out_db: Path, n: int, seed: int, exclude: set = frozenset(),
-                 first_id: int = FIRST_ID, n_cue: int = 0, cue_labels=("EXP", "PROC_C4")) -> dict:
+                 first_id: int = FIRST_ID, n_cue: int = 0, cue_labels=("EXP", "PROC_302")) -> dict:
     with closing(sqlite3.connect(f"file:{cases_db}?mode=ro", uri=True)) as src:
         rows, n_source = draw(src, n, seed, exclude, n_cue, cue_labels)
     out_db.parent.mkdir(parents=True, exist_ok=True)
@@ -199,10 +203,10 @@ def main():
     ap.add_argument("--cases", type=Path, default=config.ARTIFACTS_DIR / CASES_NAME / "cases.sqlite")
     ap.add_argument("--out", type=Path, default=config.ARTIFACTS_DIR / OUT_NAME / "annotation.sqlite")
     ap.add_argument("--n", type=int, default=300, help="抽幾件判決（每件一段）")
-    ap.add_argument("--seed", type=int, default=20261201)
+    ap.add_argument("--seed", type=int, default=20261203)
     ap.add_argument("--cue-n", type=int, default=30, help="每個加抽標籤各抽幾件有線索的段落（0＝不加抽）")
-    ap.add_argument("--cue-labels", nargs="+", default=["EXP", "PROC_C4"], choices=sorted(CUE),
-                    help="要加抽的線索（預設 EXP 與 PROC_C4〔不受理、免訴、撤回告訴〕；PROC、ADM 在 v0.8c 已達標）")
+    ap.add_argument("--cue-labels", nargs="+", default=["EXP", "PROC_302"], choices=sorted(CUE),
+                    help="要加抽的線索（預設 EXP 與 PROC_302〔免訴〕；PROC、ADM 在 v0.8c 已達標，不受理在 v0.11c 驗證過）")
     ap.add_argument("--exclude", type=Path, nargs="*", default=[], help="先前刑事各輪的 annotation.sqlite，排除用過的判決")
     args = ap.parse_args()
     if not args.cases.exists():

@@ -314,7 +314,8 @@ class TestCriminalVersion(unittest.TestCase):
             export(db, sheet, n_per_label=25, seed=1)
             wb = load_workbook(sheet)
             self.assertEqual(wb["EV"].max_row - 1, 0)                 # p6.0 的標註不混進來
-            self.assertEqual(wb["SUB"].max_row - 1, 10)               # v0.9c：SUB 只抽 10 個做回歸檢查
+            from annotation.spot_check import REGRESSION_CRIMINAL
+            self.assertEqual(wb["SUB"].max_row - 1, min(12, REGRESSION_CRIMINAL.get("SUB", 25)))  # 回歸檢查的減量
             wb.close()
             export(db, sheet, n_per_label=25, seed=1, full=True)
             wb = load_workbook(sheet)
@@ -553,6 +554,54 @@ class TestV011c(unittest.TestCase):
         self.assertNotRegex("本院裁定進行簡式審判程序", CUE["PROC_C4"])
         from annotation.spot_check import REGRESSION_CRIMINAL
         self.assertNotIn("PROC", REGRESSION_CRIMINAL)                   # PROC 抽滿，才放得進 C4 的加抽
+
+
+class TestQuoteFixes(unittest.TestCase):
+    """v0.11c 抽查後的引文修正：相容漢字、SENT 範圍上限、找不到的原因。"""
+
+    def test_compatibility_ideograph(self):
+        from annotation.quotes import resolve_quote
+        para = "被告以一行為觸犯上開罪名，為想像競合犯。".replace("行", "\uFA08")   # 原文用相容漢字「行」
+        quote = "被告以一行為觸犯上開罪名，為想像競合犯"                              # 模型寫一般的「行」
+        self.assertEqual(resolve_quote(quote, para, "SUB"), (0, len(quote)))     # 位置照樣對回原文
+
+    def test_sent_span_limit(self):
+        from annotation.quotes import resolve_quote
+        para = "爰以行為人之責任為基礎，審酌被告" + "犯罪之動機、目的、手段" * 40 + "等一切情狀，量處如主文所示之刑。"
+        quote = "爰以行為人之責任為基礎，審酌被告〔略〕等一切情狀，量處如主文所示之刑"
+        self.assertGreater(len(para), 400)
+        self.assertIsNotNone(resolve_quote(quote, para, "SENT"))
+        self.assertIsNone(resolve_quote(quote, para, "EV"))
+
+    def test_why_not_found(self):
+        from annotation.quotes import why_not_found
+        para = "有扣押筆錄、扣押物品目錄表等資料在卷可稽，足認被告上開任意性自白與事實相符。"
+        self.assertEqual(why_not_found("等資料在卷可稽〔略〕足認被告上開任意性自白與事實相符", para, "EV"),
+                         "開頭只有 7 字（至少 8 字）")
+        self.assertIn("2 個〔略〕", why_not_found("有扣押筆錄、扣押物品〔略〕在卷可稽〔略〕與事實相符", para, "EV"))
+        self.assertIn("抄錯字", why_not_found("足認被告之自白與事實相符", para, "EV"))
+        self.assertEqual(why_not_found("足認被告上開任意性自白與事實相符", para, "EV"), "")
+
+
+class TestV012c(unittest.TestCase):
+    """v0.12c：計算結果、緩刑要件句、EV 引文與傾向、EXP 的法律定義與被害人推理；免訴加抽；SENT 回歸。"""
+
+    def test_prompt_rules(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        for text in ("週年利率高達913%", "前案紀錄表在卷可稽", "當不致於表現出如此真摯之情緒反應", "並不影響證人其餘證述內容之憑信性"):
+            self.assertIn(text, ev)
+        exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
+        for text in ("侮辱的定義", "兇器的定義", "一般判準", "市場行情", "針對特定被害人"):
+            self.assertIn(text, exp)
+        for text in ("兇器的定義", "週年利率高達913%", "針對特定被害人"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_sampling_and_regression(self):
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        self.assertRegex("被告犯罪後之法律已廢止其刑罰，應諭知免訴之判決", CUE["PROC_302"])
+        self.assertNotRegex("告訴人已撤回告訴，應諭知不受理之判決", CUE["PROC_302"])
+        self.assertEqual(REGRESSION_CRIMINAL, {"RULE": 10, "SENT": 10, "ADM": 10})
 
 
 if __name__ == "__main__":

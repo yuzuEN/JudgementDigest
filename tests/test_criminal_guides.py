@@ -199,6 +199,22 @@ class TestStatuteItems(unittest.TestCase):
         self.assertEqual(self.split(text)[-2:], ["二、經查，被告所", "三、爰審酌被告犯"])
 
 
+class TestLongEvidenceList(unittest.TestCase):
+    """超過 max_len 的證據清單不在括號裡切（v0.11c 抽查 EV 9133、9165）。"""
+
+    def test_cut_outside_brackets(self):
+        from retrieval.criminal_guides import _paragraphs
+        text = ("上開犯罪事實，業據被告坦承不諱，並有刑案現場照片" + "、勘察報告" * 80
+                + "（106年度相字第442號卷第57至59頁背面，106年度偵字第14191號卷一第26頁）"
+                + "、監視器畫面截圖17張" + "、鑑定書" * 60 + "在卷可稽，足認被告之自白與事實相符。")
+        parts = _paragraphs(text)
+        self.assertGreater(len(parts), 1)
+        for p in parts:
+            self.assertEqual(p.count("（"), p.count("）"), p[:30])      # 每段的括號都完整
+            self.assertLessEqual(len(p), 600)
+        self.assertEqual("".join(parts), text)
+
+
 class TestSentences(unittest.TestCase):
     def verdict(self, text):
         return sentences([{"function": "verdict", "text": text, "part": None}])
