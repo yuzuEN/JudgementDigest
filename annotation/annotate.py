@@ -255,6 +255,8 @@ def main():
     # 資料庫裡只有別的版本、還沒有目前版本，多半是 --db 給錯了：先停下來
     versions = [r[0] for r in con.execute("SELECT DISTINCT prompt_version FROM annotations")]
     if versions and prompt_version not in versions and not args.allow_mixed:
+        # 先關連線再停：Windows 不能刪除還開著的檔案，沒關的話呼叫端（測試的暫存目錄）會刪不掉（WinError 32）
+        con.close()
         raise SystemExit(f"這個資料庫已有 {', '.join(versions)} 的標註，還沒有 {prompt_version}：可能標錯資料庫了。"
                          f"確定要在同一個資料庫用新版本再標一次，請加 --allow-mixed")
     done = {r[0] for r in con.execute(
