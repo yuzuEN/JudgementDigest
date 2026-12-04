@@ -139,10 +139,95 @@ def _unwrap(b: Dict) -> str:
     return out
 
 
+_CN_DIGIT = {c: i for i, c in enumerate("一二三四五六七八九", 1)}
+_ENUM_INTRO_RE = re.compile(r"下列[^。；]{0,80}[：:]$")
+
+
+def _head_number(text: str, pos: int) -> tuple:
+    """pos 處段落編號的（格式, 數值）：「三、」→（"、", 3）、「㈣」→（"㈠", 4）、「（二）」→（"（）", 2）。"""
+    m = re.match(r"([一二三四五六七八九十]{1,3})、|([㈠-㈩])|[(（]([一二三四五六七八九十]{1,3})[)）]", text[pos:pos + 6])
+    if not m:
+        return None, None
+    if m.group(2):
+        return "㈠", ord(m.group(2)) - ord("㈠") + 1
+    word = m.group(1) or m.group(3)
+    tens, _, ones = word.partition("十")
+    value = (_CN_DIGIT.get(tens, 1) * 10 + _CN_DIGIT.get(ones, 0)) if "十" in word else _CN_DIGIT.get(word, 0)
+    return ("、" if m.group(1) else "（）"), value
+
+
+def _split_points(text: str) -> List[int]:
+    """可以切段的位置。_HEAD_SPLIT 找到的編號裡，兩種不是法院自己的段落編號，不切：
+    - 在「」『』引號裡（引用的法條：「⋯⋯三、拍攝、製造⋯⋯」）；引號開了 600 字還沒關，當作原文漏了「」」
+    - 法條列舉的款次：冒號前 80 字內有「下列」（「有下列情形之一者：」），後面從一開始、同一種格式而且連號的編號；
+      遇到別種格式或不連號的編號（法院自己的「㈤」）才恢復切段
+    v0.8c 抽查：9031、9206、9232 的單位都從法條款次切開。"""
+    points, depth, last, enum, opened = [], 0, 0, None, 0
+    for m in _HEAD_SPLIT.finditer(text):
+        pos = m.start()
+        if pos == 0:
+            continue
+        chunk = text[last:pos]
+        before = depth
+        depth = max(0, depth + chunk.count("「") + chunk.count("『") - chunk.count("」") - chunk.count("』"))
+        if depth and not before:
+            opened = last + max(chunk.find("「"), chunk.find("『"), 0)
+        if depth and pos - opened > 600:   # 引號開了 600 字還沒關：原文漏了「」」，當作沒有引號
+            depth = 0
+        last = pos
+        if depth:
+            continue
+        style, value = _head_number(text, pos)
+        if enum and style == enum[0] and value == enum[1]:
+            enum = (style, value + 1)
+            continue
+        enum = None
+        if value == 1 and _ENUM_INTRO_RE.search(text[max(0, pos - 100):pos]):
+            enum = (style, 2)
+            continue
+        points.append(pos)
+    return points
+
+
+def _cut_at(p: str, max_len: int) -> int:
+    """長段落在哪裡切：max_len 以內、超過三分之一處，依序找句號、分號、逗號、頓號（證據清單逐項用頓號列）。
+    切點分三層，前一層找不到才用下一層：
+      1. 括號（）〔〕外、而且引號「」『』外
+      2. 括號外（v0.12c）
+      3. 任何地方（v0.11c 以前）
+    括號：證據清單的頁碼、文號常在括號裡用逗號隔開（「（相字第442號卷第57頁背面，偵字第14191號卷一第26頁）」），
+    切在那裡，下一段會從「偵字第14191號卷一第26頁）」開始（v0.11c 抽查 EV 9133、9165）。
+    引號：引用的證詞常有好幾句，切在引號裡的句號，下一段會從「」⋯⋯」開始（v0.12c 抽查 EXP 9164）。
+    引號本身超過 max_len，或原文漏了「」」，第 1 層找不到，退回第 2 層，和 v0.12c 一樣。"""
+    paren = quote = 0
+    outside, outside_paren = [], []
+    for i, ch in enumerate(p[:max_len]):
+        if ch in "（(〔":
+            paren += 1
+        elif ch in "）)〕":
+            paren = max(0, paren - 1)
+        elif ch in "「『":
+            quote += 1
+        elif ch in "」』":
+            quote = max(0, quote - 1)
+        elif paren == 0:
+            outside_paren.append((i, ch))
+            if quote == 0:
+                outside.append((i, ch))
+    for candidates in (outside, outside_paren):
+        for marks in ("。", "；", "，", "、"):
+            for i, ch in reversed(candidates):
+                if ch in marks and i > max_len // 3:
+                    return i + 1
+    return next((c + 1 for mark in "。；，" if (c := p.rfind(mark, 0, max_len)) > max_len // 3), max_len)
+
+
 def _paragraphs(text: str, max_len: int = 600) -> List[str]:
-    """依段落編號切開；沒有編號的長段落，在句號處切成不超過 max_len 字的段。"""
+    """依段落編號切開（法條引文與列舉的款次不切，見 _split_points）；沒有編號的長段落，在句號處切成不超過 max_len 字的段。"""
+    text = text or ""
+    cuts = [0] + _split_points(text) + [len(text)]
     parts, carry = [], ""
-    for p in (p for p in _HEAD_SPLIT.split(text or "") if p.strip()):
+    for p in (p for p in (text[a:b] for a, b in zip(cuts, cuts[1:])) if p.strip()):
         if len(p.strip()) <= 8:          # 只有編號的短段（「六、經查：」）併到下一段
             carry += p
         else:
@@ -155,8 +240,7 @@ def _paragraphs(text: str, max_len: int = 600) -> List[str]:
     out = []
     for p in parts:
         while len(p) > max_len:
-            # 先找句號，沒有再找分號、逗號，避免切在詞中間（「、林文豪」「頁）在卷可稽」）
-            cut = next((c + 1 for mark in "。；，" if (c := p.rfind(mark, 0, max_len)) > max_len // 3), max_len)
+            cut = _cut_at(p, max_len)
             out.append(p[:cut]); p = p[cut:]
         if p.strip():
             out.append(p)

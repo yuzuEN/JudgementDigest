@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
 from annotation.cues import CUES, INTEREST_SERVICE, quote_anchored  # noqa: E402
 from annotation.annotate import DOMAINS, detect_domain, resolve_quote  # noqa: E402
+from annotation.quotes import why_not_found  # noqa: E402
 from annotation.prompts_v6 import MANUAL_VERSION, PROMPT_VERSION  # noqa: E402
 from annotation.sample import OUT_NAME  # noqa: E402
 
@@ -54,14 +55,21 @@ QUOTE_VERDICTS = ("正確", "錯誤")
 HEADERS = ["sample_id", "批次", "標籤", "傾向／方向", "引文", "完整範圍", "待標段落", "線索", "引文錨定（自動）",
            "判決結果比對", "判定", "引文判定", "備註"]
 COL = {h: i for i, h in enumerate(HEADERS)}
+# 刑事：已達標、規則沒改的只抽 10 個做回歸檢查；規則有改的抽滿。
+# v0.11c：PROC 抽滿，由 PROC_C4 加抽補上，驗證 C4（不受理 10/10）。
+# v0.12c：EV、EXP、SUB 規則有改；SENT 在 v0.11c 達標、規則沒改 → 回歸；PROC 抽滿，放得進 PROC_302（免訴）的加抽
+# v0.13c：EV（不另拆 EV）、SUB（結果套入要件）抽滿；PROC 抽滿，繼續累積免訴；EXP 不顯示、只做回歸；
+#         SENT、RULE、ADM 回歸（ADM 只補一句抽象見解的規則）
+REGRESSION_CRIMINAL = {"RULE": 10, "SENT": 10, "ADM": 10, "EXP": 10}
 
 
-def pick_version(con: sqlite3.Connection, domain: str) -> tuple:
-    """(手冊版本, prompt 版本)：資料庫裡有該領域目前的 prompt 版本就用它；
-    沒有而且只有一個版本時用那一個（例如刑事 v1 是 p6.0 標的），兩者都不是就用目前版本。"""
+def pick_version(con: sqlite3.Connection, domain: str, wanted: str = None) -> tuple:
+    """(手冊版本, prompt 版本)：有指定（--prompt-version）就用指定的；否則資料庫裡有該領域目前的 prompt 版本就用它；
+    沒有就用最近一次標註的版本（例如刑事 v1 只有 p6.0；v3 同時有 p6.2c、p6.3c），一筆標註都沒有才用目前版本。"""
     current = DOMAINS[domain]["prompt_version"]
     found = [r[0] for r in con.execute("SELECT DISTINCT prompt_version FROM annotations")]
-    version = current if current in found or len(found) != 1 else found[0]
+    latest = con.execute("SELECT prompt_version FROM annotations ORDER BY id DESC LIMIT 1").fetchone()
+    version = wanted or (current if current in found or not latest else latest[0])
     row = con.execute("SELECT manual_version FROM annotations WHERE prompt_version = ? LIMIT 1", (version,)).fetchone()
     return (row[0] if row else DOMAINS[domain]["manual_version"]), version
 
@@ -134,7 +142,8 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple:
     return (centre - half, centre + half)
 
 
-def export(db: Path, out: Path, n_per_label: int, seed: int) -> None:
+def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False, prompt_version: str = None) -> None:
+    """full：每類都抽滿 n_per_label（不做回歸檢查的減量）；prompt_version：指定要匯出的版本（預設見 pick_version）。"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -143,7 +152,7 @@ def export(db: Path, out: Path, n_per_label: int, seed: int) -> None:
     with closing(sqlite3.connect(db)) as con:   # Windows 不能刪除還開著的資料庫檔
         domain = detect_domain(con)
         criminal = domain == "criminal"
-        manual_version, prompt_version = pick_version(con, domain)
+        manual_version, prompt_version = pick_version(con, domain, prompt_version)
         runs = load_runs(con, prompt_version)
         concl = concl_directions(con, prompt_version)
         paras = {r[0]: r[1:3] for r in con.execute("SELECT sample_id, batch, para_text FROM paragraphs")}
@@ -154,10 +163,10 @@ def export(db: Path, out: Path, n_per_label: int, seed: int) -> None:
                                     (prompt_version,)):
             first_basis.setdefault(sid, sub)
     if not runs:
-        print("還沒有任何標註結果。")
+        print(f"還沒有 {prompt_version} 的標註結果。")
         return
     labels = CHECK_LABELS_CRIMINAL if criminal else CHECK_LABELS
-    regression = {} if criminal else REGRESSION
+    regression = {} if full else (REGRESSION_CRIMINAL if criminal else REGRESSION)
     sample_batch = "criminal-random" if criminal else "random"
     if criminal:
         print("== 刑事（判決導讀的證據、論罪科刑段落）==")
@@ -220,7 +229,17 @@ def export(db: Path, out: Path, n_per_label: int, seed: int) -> None:
          "ADM＝證據能力（傳聞法則、同意作為證據），"
          "和「可不可信」的 EV 分開。只說證人無恩怨、無構陷動機 → EV，不是 EXP；罪數公式、只有「悖於常情」標記詞 → 不是 EXP。"
          "法律效果段落裡只列出前案紀錄表、函文 → 不是 EV。"
-         "EV 的傾向是有利被告／不利被告／中性。每類都抽 25 個。")
+         "EV 的傾向是有利被告／不利被告／中性。"
+         "v0.9c：法律效果段落裡的事實來源句（業據⋯⋯陳明在卷）不是 EV；只泛稱§57、一切情狀的量刑套語不是 SENT；"
+         "物的性質、生理知識是 UNC、邏輯矛盾是 EV，講「人」的一般經驗才是 EXP。"
+         "v0.11c：鑑定數值套入法定標準是 SUB；保安處分的危險性判斷、必減免二選一有具體因素才是 SENT；"
+         "法律要件的固定公式（罪數、加重結果犯的預見可能性、猥褻定義）不是 EXP；上訴教示是 NONE。"
+         "v0.12c：計算結果套入法定標準是 SUB；緩刑段落只列要件事實來源不另標；EV 引文要取到評價句；"
+         "EV 傾向：採信控方證人 → 不利被告；「衡諸常情」接法律名詞的定義（兇器、侮辱）是 SUB；"
+         "針對特定被害人的情緒推理是 EV；市場行情是 UNC。"
+         "v0.13c：同一段已標 SUB 或 SENT 時，只列事實來源、套入鑑定或身分文件結果、認定量刑因素（含§59、減免、自首段落）不另標 EV；"
+         "在不同證據之間取捨、推出有爭議的事實（自首時是否已發覺）仍是 EV；只引用抽象見解、還沒套到本案證據不是 ADM。"
+         "EV、SUB、PROC 各抽 25 個（PROC 含免訴的加抽，可能抽不滿）；RULE、SENT、ADM、EXP 各 10 個（回歸檢查）。")
         if criminal else "RULE、CONCL 規則沒改，只抽 10 個做回歸檢查。",
         "EV 的「傾向／方向」後面括號是 basis（明示評價／依證據推論）。",
         "只判斷「標出來的對不對」，不用找漏標的。",
@@ -264,7 +283,7 @@ def export(db: Path, out: Path, n_per_label: int, seed: int) -> None:
             anchored = quote_anchored(label, quote)
             anchored = "" if anchored is None else ("是" if anchored else "否")
             span = resolve_quote(quote, text, label) if quote else None
-            full = text[span[0]:span[1]] if span else "（找不到）"
+            full = text[span[0]:span[1]] if span else f"（找不到：{why_not_found(quote, text, label)}）"
             for j, v in enumerate([s, batch, label, pol, quote, full, text, hint, anchored, versus, None, None, None],
                                   start=1):
                 ws.cell(i, j, v).alignment = Alignment(wrap_text=True, vertical="top")
@@ -326,11 +345,13 @@ def main():
     e.add_argument("--out", type=Path, default=OUT_DIR / SHEET_NAME)
     e.add_argument("--n", type=int, default=25, help="每個標籤最多抽幾段")
     e.add_argument("--seed", type=int, default=20261110)
+    e.add_argument("--full", action="store_true", help="每類都抽滿 --n 個，不做回歸檢查的減量")
+    e.add_argument("--prompt-version", default=None, help="同一個資料庫有好幾個版本時，指定要匯出哪一個（例如 p6.2c）")
     s = sub.add_parser("score")
     s.add_argument("--sheet", type=Path, default=OUT_DIR / SHEET_NAME)
     args = ap.parse_args()
     if args.cmd == "export":
-        export(args.db, args.out, args.n, args.seed)
+        export(args.db, args.out, args.n, args.seed, args.full, args.prompt_version)
     else:
         score(args.sheet)
 

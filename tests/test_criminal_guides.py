@@ -165,6 +165,93 @@ class TestHardWraps(unittest.TestCase):
                                ("evidence", "㈠被告於偵查"), ("court", "三、論罪科刑")])
 
 
+
+class TestStatuteItems(unittest.TestCase):
+    """引用法條的款次不是法院自己的段落編號，不切（v0.8c 抽查 9031、9206、9232）。"""
+
+    def split(self, text):
+        from retrieval.criminal_guides import _paragraphs
+        return [p[:8] for p in _paragraphs(text)]
+
+    def test_items_inside_quotes(self):
+        text = ("一、按修正前規定：「本條例所稱兒童或少年性剝削，指下列行為之一者：一、使兒童或少年為有對價之性交或猥褻行為。"
+                "二、利用兒童或少年從事坐檯陪酒。三、拍攝、製造、散布兒童或少年之性影像。」。二、經比較新舊法，修正後規定較有利於被告。")
+        self.assertEqual(self.split(text), ["一、按修正前規定", "二、經比較新舊法"])
+
+    def test_listed_items_without_quotes(self):
+        text = ("㈢按建築法第9條規定，本法所稱建造，係指下列行為：一、新建：為新建造之建築物者。二、增建：於原建築物增加其面積或高度者。"
+                "三、改建：將建築物之一部分拆除改造者。㈣經查，被告所為係屬增建。")
+        self.assertEqual(self.split(text), ["㈢按建築法第9條", "㈣經查，被告所為"])
+
+    def test_long_intro_and_court_heading_after_items(self):
+        text = ("㈣受2年以下有期徒刑、拘役或罰金之宣告，而有下列情形之一，認以暫不執行為適當者，得宣告2年以上5年以下之緩刑，"
+                "其期間自裁判確定之日起算：一、未曾因故意犯罪受有期徒刑以上刑之宣告者。二、前因故意犯罪受有期徒刑以上刑之宣告，"
+                "執行完畢或赦免後，5年以內未曾因故意犯罪受有期徒刑以上刑之宣告者。㈤查被告未曾受有期徒刑以上刑之宣告，爰宣告緩刑2年。")
+        self.assertEqual(self.split(text), ["㈣受2年以下有期", "㈤查被告未曾受有"])
+
+    def test_court_headings_still_split(self):
+        text = ("三、論罪科刑：㈠核被告所為，係犯刑法第320條第1項之竊盜罪。㈡爰審酌被告犯後坦承犯行等一切情狀，量處如主文所示之刑。"
+                "四、沒收：被告竊得之安全帽已發還，不予宣告沒收。")
+        self.assertEqual(self.split(text), ["三、論罪科刑：㈠", "㈡爰審酌被告犯後", "四、沒收：被告竊"])
+
+    def test_unclosed_quote_does_not_swallow_the_rest(self):
+        text = "一、被告辯稱：「我沒有偷" + "東西" * 350 + "。二、經查，被告所辯不足採。三、爰審酌被告犯後態度，量處如主文。"
+        self.assertEqual(self.split(text)[-2:], ["二、經查，被告所", "三、爰審酌被告犯"])
+
+
+class TestLongEvidenceList(unittest.TestCase):
+    """超過 max_len 的證據清單不在括號裡切（v0.11c 抽查 EV 9133、9165）。"""
+
+    def test_cut_outside_brackets(self):
+        from retrieval.criminal_guides import _paragraphs
+        text = ("上開犯罪事實，業據被告坦承不諱，並有刑案現場照片" + "、勘察報告" * 80
+                + "（106年度相字第442號卷第57至59頁背面，106年度偵字第14191號卷一第26頁）"
+                + "、監視器畫面截圖17張" + "、鑑定書" * 60 + "在卷可稽，足認被告之自白與事實相符。")
+        parts = _paragraphs(text)
+        self.assertGreater(len(parts), 1)
+        for p in parts:
+            self.assertEqual(p.count("（"), p.count("）"), p[:30])      # 每段的括號都完整
+            self.assertLessEqual(len(p), 600)
+        self.assertEqual("".join(parts), text)
+
+
+
+class TestLongQuotedTestimony(unittest.TestCase):
+    """v0.13c：長段落不在「」『』引號裡切（v0.12c 抽查 EXP 9164 從「」⋯⋯」開始）。"""
+
+    def test_prefers_cut_outside_quotes(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 250 + "。" + "被告供稱：「" + "乙" * 100 + "。" + "丙" * 300 + "」等語。" + "丁" * 200
+        cut = _cut_at(text, 600)
+        self.assertEqual(text[cut - 1], "。")
+        self.assertTrue(text[cut:].startswith("被告供稱：「"))
+
+    def test_long_quote_falls_back_to_v012c(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 100 + "被告供稱：「" + ("乙" * 90 + "。") * 10 + "」"      # 引號本身超過 600 字
+        cut = _cut_at(text, 600)
+        self.assertEqual(text[cut - 1], "。")
+        self.assertGreater(cut, 200)
+
+    def test_unclosed_quote_does_not_block_cutting(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 250 + "，證人稱「" + ("乙" * 50 + "。") * 10                # 原文漏了「」」
+        self.assertIn(text[_cut_at(text, 600) - 1], "。，")
+
+    def test_parentheses_rule_kept(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 300 + "。" + "（偵字第1號卷第2頁，偵字第3號卷第4頁" + "乙" * 300 + "）"
+        self.assertEqual(_cut_at(text, 600), 301)
+
+    def test_no_paragraph_starts_with_closing_quote(self):
+        from retrieval.criminal_guides import _paragraphs
+        text = ("甲" * 200 + "。" + "被告於本院供稱：「" + ("乙" * 60 + "。") * 4 + "」等語，" + "丙" * 150 + "。") * 3
+        parts = _paragraphs(text, max_len=600)
+        self.assertEqual("".join(parts), text)
+        for part in parts:
+            self.assertFalse(part.startswith(("」", "』")), part[:20])
+            self.assertLessEqual(len(part), 600)
+
 class TestSentences(unittest.TestCase):
     def verdict(self, text):
         return sentences([{"function": "verdict", "text": text, "part": None}])

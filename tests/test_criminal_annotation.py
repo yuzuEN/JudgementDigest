@@ -314,7 +314,12 @@ class TestCriminalVersion(unittest.TestCase):
             export(db, sheet, n_per_label=25, seed=1)
             wb = load_workbook(sheet)
             self.assertEqual(wb["EV"].max_row - 1, 0)                 # p6.0 的標註不混進來
-            self.assertEqual(wb["SUB"].max_row - 1, 12)
+            from annotation.spot_check import REGRESSION_CRIMINAL
+            self.assertEqual(wb["SUB"].max_row - 1, min(12, REGRESSION_CRIMINAL.get("SUB", 25)))  # 回歸檢查的減量
+            wb.close()
+            export(db, sheet, n_per_label=25, seed=1, full=True)
+            wb = load_workbook(sheet)
+            self.assertEqual(wb["SUB"].max_row - 1, 12)               # --full：抽滿
             self.assertIn(CUR_PROMPT, wb["填寫說明"].cell(1, 1).value)
             wb.close()
 
@@ -407,7 +412,7 @@ class TestCueSample(unittest.TestCase):
             with closing(sqlite3.connect(cases)) as con:
                 con.execute("UPDATE full_text SET text = ? WHERE text != ''", (text,))
                 con.commit()
-            meta = build_criminal(cases, db, n=10, seed=3, n_cue=5)
+            meta = build_criminal(cases, db, n=10, seed=3, n_cue=5, cue_labels=("PROC", "ADM"))
             self.assertEqual(meta["by_batch"], {"criminal-random": 10, "criminal-cue:PROC": 5, "criminal-cue:ADM": 5})
             rows = read(db, "SELECT batch, para_text, case_id FROM paragraphs")
             self.assertEqual(len({r[2] for r in rows}), 20)                     # 同一件判決只用一次
@@ -430,10 +435,215 @@ class TestV08cPrompt(unittest.TestCase):
         self.assertIn("前案紀錄表附卷可憑", s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")])  # 3. EV 反例
         self.assertIn("釋字第775號", s[s.index("【CL 判例援引】"):s.index("【PROC 程序處理】")])      # 6. CL
         exp = s[s.index("刑事補充"):s.index("== 判斷順序 ==")]
-        for text in ("罪數的固定公式", "只有標記詞", "否定一方的常情論證", "UNC", "本案事證明確"):  # 4、5
+        for text in ("法律要件的固定判斷公式", "只有標記詞", "否定一方的常情論證", "UNC", "本案事證明確"):  # 4、5
             self.assertIn(text, exp)
-        for text in ("累犯分兩步", "罪數的固定公式", "釋字第775號"):
+        for text in ("累犯分兩步", "法律要件的固定判斷公式", "釋字第775號"):
             self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+
+class TestV09c(unittest.TestCase):
+    """v0.9c：EV 的 C7 擴大、量刑套語（C11）、EXP 講「人」（C8 細分）；只加抽 EXP；抽查做回歸檢查。"""
+
+    def test_prompt_rules(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        for text in ("業據被告陳明在卷", "實無從認定被告有犯罪所得", "頗有悔意", "足認被告所付出之清理費用"):
+            self.assertIn(text, ev)
+        sent = s[s.index("【SENT 量刑審酌】"):s.index("【EV 證據評價】")]
+        self.assertIn("量刑套語", sent)
+        self.assertIn("量刑套語", s[s.index("【NONE 無論證】"):])
+        exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
+        for text in ("EXP 判準：講的是「人」", "酒精進入肝臟", "邏輯矛盾", "悠遊卡"):
+            self.assertIn(text, exp)
+        for text in ("量刑套語", "EXP 判準：講的是「人」", "業據被告陳明在卷"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_exp_cue_is_the_default(self):
+        text = FULL_TEXT.replace(
+            "三、據上論斷", "三、衡情一般人當不致甘冒偽證罪責而誣陷他人，證人所述堪以採信。\n四、據上論斷")
+        with tempfile.TemporaryDirectory() as tmp:
+            cases, db = Path(tmp) / "cases.sqlite", Path(tmp) / "a.sqlite"
+            make_fulltext_db(cases, n=30)
+            with closing(sqlite3.connect(cases)) as con:
+                con.execute("UPDATE full_text SET text = ? WHERE text != ''", (text,))
+                con.commit()
+            meta = build_criminal(cases, db, n=10, seed=3, n_cue=5, cue_labels=("EXP",))
+            self.assertEqual(meta["by_batch"], {"criminal-random": 10, "criminal-cue:EXP": 5})
+            for batch, para in read(db, "SELECT batch, para_text FROM paragraphs WHERE batch LIKE 'criminal-cue:%'"):
+                self.assertRegex(para, CUE["EXP"])
+
+
+class TestV010c(unittest.TestCase):
+    """v0.10c：C7 的「沒有證據 → SUB」只限沒收；標錯資料庫的防呆；抽查自動挑最近的版本。"""
+
+    def test_prompt_scope_of_no_evidence(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        self.assertIn("這條只限沒收、追徵的要件", ev)
+        self.assertIn("基於營利之意圖", s[s.index("【NONE 無論證】"):])
+
+    def run_annotate(self, db, *extra):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from annotation import annotate
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["annotate", "--db", str(db), "--dry-run", *extra]), redirect_stdout(out):
+            annotate.main()
+        return out.getvalue()
+
+    def test_wrong_database_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cases, db = Path(tmp) / "cases.sqlite", Path(tmp) / "a.sqlite"
+            make_criminal_db(cases)
+            build_criminal(cases, db, n=3, seed=2)
+            with closing(sqlite3.connect(db)) as con:
+                sid = con.execute("SELECT MIN(sample_id) FROM paragraphs").fetchone()[0]
+                con.execute(INSERT, (sid, "m", 1, "SUB", None, "q", None, 1, None, "v0.8c", "p6.2c", "{}", "t"))
+                con.commit()
+            with self.assertRaises(SystemExit) as e:
+                self.run_annotate(db)
+            self.assertIn("可能標錯資料庫", str(e.exception))
+            self.assertIn(CUR_PROMPT, self.run_annotate(db, "--allow-mixed"))
+            with closing(sqlite3.connect(db)) as con:                      # 已有目前版本：照常續標
+                con.execute(INSERT, (sid, "m", 1, "SUB", None, "q", None, 1, None, CUR_MANUAL, CUR_PROMPT, "{}", "t"))
+                con.commit()
+            self.assertIn("資料庫：", self.run_annotate(db))
+
+    def test_pick_latest_when_current_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "a.sqlite"
+            with closing(sqlite3.connect(db)) as con:
+                con.executescript(SCHEMA)
+                con.execute(INSERT, (9001, "m", 1, "SUB", None, "q", None, 1, None, "v0.8c", "p6.2c", "{}", "t"))
+                con.execute(INSERT, (9001, "m", 1, "SUB", None, "q", None, 1, None, "v0.9c", "p6.3c", "{}", "t"))
+                self.assertEqual(pick_version(con, "criminal"), ("v0.9c", "p6.3c"))          # 最近一次
+                self.assertEqual(pick_version(con, "criminal", "p6.2c"), ("v0.8c", "p6.2c"))  # 指定
+
+
+class TestV011c(unittest.TestCase):
+    """v0.11c：EV、SENT、EXP 的新反例；上訴教示；刑事非 EV 標籤的傾向清掉；PROC_C4 加抽。"""
+
+    def test_prompt_rules(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        sent = s[s.index("【SENT 量刑審酌】"):s.index("【EV 證據評價】")]
+        self.assertIn("必減免條文", sent)
+        self.assertIn("只預告", sent)
+        ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        for text in ("鑑定、檢驗、計算的結果", "保安處分的危險性判斷", "EV 的引文"):   # v0.13c 合併成一條
+            self.assertIn(text, ev)
+        exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
+        for text in ("加重結果犯", "猥褻的定義", "衡情並未有裁量濫用", "EXP＋EV", "EXP 的引文要包含常情的「內容」"):
+            self.assertIn(text, exp)
+        self.assertIn("上訴教示", s[s.index("【NONE 無論證】"):])
+        for text in ("必減免條文", "上訴教示", "加重結果犯"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_criminal_polarity_only_on_ev(self):
+        from annotation.annotate import parse_response
+        para = "爰審酌被告犯後坦承犯行，兼衡其智識程度等一切情狀，量處如主文所示之刑。足認被告之自白與事實相符，堪予採信。"
+        raw = json.dumps({"labels": [
+            {"code": "SENT", "polarity": "不利被告", "quote": "爰審酌被告犯後坦承犯行，兼衡其智識程度等一切情狀"},
+            {"code": "EV", "polarity": "不利被告", "basis": "明示評價", "quote": "足認被告之自白與事實相符，堪予採信"}]},
+            ensure_ascii=False)
+        rows = {r[0]: r[1] for r in parse_response(raw, para, domain="criminal")}
+        self.assertEqual(rows, {"SENT": None, "EV": "不利被告"})
+
+    def test_proc_c4_cue(self):
+        self.assertRegex("告訴人已撤回告訴，應諭知不受理之判決", CUE["PROC_C4"])
+        self.assertNotRegex("本院裁定進行簡式審判程序", CUE["PROC_C4"])
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        self.assertNotIn("PROC", REGRESSION_CRIMINAL)                   # PROC 抽滿，才放得進 C4 的加抽
+
+
+class TestQuoteFixes(unittest.TestCase):
+    """v0.11c 抽查後的引文修正：相容漢字、SENT 範圍上限、找不到的原因。"""
+
+    def test_compatibility_ideograph(self):
+        from annotation.quotes import resolve_quote
+        para = "被告以一行為觸犯上開罪名，為想像競合犯。".replace("行", "\uFA08")   # 原文用相容漢字「行」
+        quote = "被告以一行為觸犯上開罪名，為想像競合犯"                              # 模型寫一般的「行」
+        self.assertEqual(resolve_quote(quote, para, "SUB"), (0, len(quote)))     # 位置照樣對回原文
+
+    def test_sent_span_limit(self):
+        from annotation.quotes import resolve_quote
+        para = "爰以行為人之責任為基礎，審酌被告" + "犯罪之動機、目的、手段" * 40 + "等一切情狀，量處如主文所示之刑。"
+        quote = "爰以行為人之責任為基礎，審酌被告〔略〕等一切情狀，量處如主文所示之刑"
+        self.assertGreater(len(para), 400)
+        self.assertIsNotNone(resolve_quote(quote, para, "SENT"))
+        self.assertIsNone(resolve_quote(quote, para, "EV"))
+
+    def test_why_not_found(self):
+        from annotation.quotes import why_not_found
+        para = "有扣押筆錄、扣押物品目錄表等資料在卷可稽，足認被告上開任意性自白與事實相符。"
+        self.assertEqual(why_not_found("等資料在卷可稽〔略〕足認被告上開任意性自白與事實相符", para, "EV"),
+                         "開頭只有 7 字（至少 8 字）")
+        self.assertIn("2 個〔略〕", why_not_found("有扣押筆錄、扣押物品〔略〕在卷可稽〔略〕與事實相符", para, "EV"))
+        self.assertIn("抄錯字", why_not_found("足認被告之自白與事實相符", para, "EV"))
+        self.assertEqual(why_not_found("足認被告上開任意性自白與事實相符", para, "EV"), "")
+
+
+class TestV012c(unittest.TestCase):
+    """v0.12c：計算結果、緩刑要件句、EV 引文與傾向、EXP 的法律定義與被害人推理；免訴加抽；SENT 回歸。"""
+
+    def test_prompt_rules(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        for text in ("週年利率高達913%", "前案紀錄表在卷可稽", "當不致於表現出如此真摯之情緒反應", "並不影響證人其餘證述內容之憑信性"):
+            self.assertIn(text, ev)
+        exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
+        for text in ("侮辱的定義", "兇器的定義", "一般判準", "市場行情", "針對特定被害人"):
+            self.assertIn(text, exp)
+        for text in ("兇器的定義", "週年利率高達913%", "針對特定被害人"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_sampling_and_regression(self):
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        self.assertRegex("被告犯罪後之法律已廢止其刑罰，應諭知免訴之判決", CUE["PROC_302"])
+        self.assertNotRegex("告訴人已撤回告訴，應諭知不受理之判決", CUE["PROC_302"])
+        self.assertIn("SENT", REGRESSION_CRIMINAL)                     # SENT 在 v0.11c 達標，之後只做回歸
+
+
+class TestV013c(unittest.TestCase):
+    """v0.13c：同一段已標 SUB／SENT 時事實前提不另拆 EV；§59、減免、自首；結果套入要件；抽象見解不是 ADM；EXP 例子。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+
+    def test_no_extra_ev_for_premises(self):
+        for text in ("不要另外拆出一筆 EV", "逐筆檢查 EV", "第18條第4項之規定減免被告之刑", "益見被告本案製造毒品之數量甚鉅",
+                     "與檢察事務官電詢告訴人之紀錄內容相符", "甲女為未滿12歲之兒童", "列管之手指虎"):
+            self.assertIn(text, self.ev)
+        # 仍另標 EV 的反例：自首時是否已發覺、用評價用語認定犯罪事實
+        self.assertIn("警方尚無客觀證據可合理懷疑", self.ev)
+        self.assertIn("就算同一段後面有「核被告所為，係犯⋯⋯」", self.ev)
+
+    def test_scope_and_results_into_elements(self):
+        self.assertIn("酌量減輕（§59）、自首、各種減輕或免除其刑", self.ev)
+        self.assertIn("身分文件記載的事實", self.ev)
+        self.assertIn("論罪的段落也一樣", self.ev)
+
+    def test_adm_and_exp(self):
+        adm = self.s[self.s.index("【ADM 證據能力】"):self.s.index("【UNC 不爭執事項】")]
+        self.assertIn("RULE＋CL，不標 ADM", adm)
+        exp = self.s[self.s.index("刑事補充"):self.s.index("【NONE 無論證】")]
+        for text in ("顯與經驗法則有違", "要死一起死", "布簾內之按摩床位"):
+            self.assertIn(text, exp)
+
+    def test_civil_untouched(self):
+        for text in ("不要另外拆出一筆 EV", "列管之手指虎", "RULE＋CL，不標 ADM", "布簾內之按摩床位"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
+    def test_versions_and_sampling(self):
+        from annotation.sample_criminal import OUT_NAME
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.13c", "p6.7c"))
+        self.assertEqual(OUT_NAME, "annotation_criminal_v7")
+        self.assertEqual(REGRESSION_CRIMINAL, {"RULE": 10, "SENT": 10, "ADM": 10, "EXP": 10})
+        for label in ("EV", "SUB", "PROC"):
+            self.assertNotIn(label, REGRESSION_CRIMINAL)                # 規則有改或要累積免訴，抽滿
 
 
 if __name__ == "__main__":
