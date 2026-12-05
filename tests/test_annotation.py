@@ -431,7 +431,7 @@ class TestCuesAndPrompts(unittest.TestCase):
             self.assertIn(f"【{label}", P.SYSTEM_CIVIL)
         for label in P.LABELS_CRIMINAL[:-1]:
             self.assertIn(f"【{label}", P.SYSTEM_CRIMINAL)
-        self.assertEqual((P.MANUAL_VERSION, P.PROMPT_VERSION), ("v0.7", "p6.1"))          # 民事 v0.7 起
+        self.assertEqual((P.MANUAL_VERSION, P.PROMPT_VERSION), ("v0.8", "p6.2"))          # 民事 v0.8 起
         self.assertEqual((prompts_v5.MANUAL_VERSION, prompts_v5.PROMPT_VERSION), ("v0.5", "p5.1"))  # 舊版保留不動
         for label in ("CONCL", "HI"):
             self.assertIn(label, P.LABELS_CIVIL)

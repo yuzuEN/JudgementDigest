@@ -264,7 +264,7 @@ class TestCriminalVersion(unittest.TestCase):
     """刑事有自己的版本號（p6.1c 起；目前見 prompts_v6.PROMPT_VERSION_CRIMINAL），民事 p6.0 的 prompt 不受影響。"""
 
     def test_versions_are_separate(self):
-        self.assertEqual((DOMAINS["civil"]["manual_version"], DOMAINS["civil"]["prompt_version"]), ("v0.7", "p6.1"))
+        self.assertEqual((DOMAINS["civil"]["manual_version"], DOMAINS["civil"]["prompt_version"]), ("v0.8", "p6.2"))
         self.assertEqual((DOMAINS["criminal"]["manual_version"], DOMAINS["criminal"]["prompt_version"]),
                          (CUR_MANUAL, CUR_PROMPT))
         for text in ("刑事補充", "撤回告訴", "過苛", "刑罰反應力薄弱"):
@@ -720,7 +720,7 @@ class TestCivilV07(unittest.TestCase):
     def test_exp_proc_cl(self):
         exp = self.s[self.s.index("民事補充"):self.s.index("【EQUITY 法律原則】")]
         self.assertIn("所述均係對己顯然不利之內容", exp)
-        self.assertIn("應稱允當」→ SUB", exp)
+        self.assertIn("應稱允當」）", exp)                                 # v0.8 改寫成清單，規則仍在
         proc = self.s[self.s.index("【PROC 程序處理】"):self.s.index("【BOP 舉證責任】")]
         self.assertIn("有爭點效之適用", proc)
         cl = self.s[self.s.index("【CL 判例援引】"):self.s.index("【UNC 不爭執事項】")]
@@ -734,12 +734,8 @@ class TestCivilV07(unittest.TestCase):
             self.assertIn(part, prompts_v6.SYSTEM_CIVIL)
             self.assertIn(part, prompts_v6.SYSTEM_CRIMINAL)
 
-    def test_versions_and_sampling(self):
-        from annotation.sample import FIRST_ID, OUT_NAME, PREV_NAMES
+    def test_regression(self):
         from annotation.spot_check import REGRESSION
-        self.assertEqual((prompts_v6.MANUAL_VERSION, prompts_v6.PROMPT_VERSION), ("v0.7", "p6.1"))
-        self.assertEqual((OUT_NAME, FIRST_ID), ("annotation_civil_v5", 5001))
-        self.assertIn("annotation_civil_v4", PREV_NAMES)                  # v0.6 用過的判決不再抽
         self.assertEqual(REGRESSION, {"RULE": 10, "CONCL": 10, "DAM": 10, "PROC": 10})
 
     def test_guide_export_keeps_p60(self):
@@ -764,6 +760,47 @@ class TestCivilV07(unittest.TestCase):
                 meta = dict(g.execute("SELECT key, value FROM meta"))
             self.assertEqual((meta["prompt_version"], meta["manual_version"]), ("p6.0", "v0.6"))
 
+
+
+class TestCivilV08(unittest.TestCase):
+    """民事 v0.8（p6.2）：結果推出法律要件 → SUB；採信抗辯 → EV；送達合法性 → PROC；訴之聲明不是 PROC；
+    逾此部分 → 酌減；EXP 維持民事的功能定義（標記詞算），常情接法律評價、講制度不算。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CIVIL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【DAM 給付額酌定】")]
+        self.dam = s[s.index("【DAM 給付額酌定】"):s.index("【CL 判例援引】")]
+        self.proc = s[s.index("【PROC 程序處理】"):s.index("【BOP 舉證責任】")]
+        self.exp = s[s.index("民事補充"):s.index("【EQUITY 法律原則】")]
+
+    def test_ev_sub(self):
+        for text in ("可證被告違約不履行本件買賣契約之事實", "並未陷於無資力或資力不足之情形", "則強制執行程序即已終結",
+                     "係原告贈與被告等語，應堪採信」）→ EV，不是 SUB"):
+            self.assertIn(text, self.ev)
+
+    def test_dam_proc(self):
+        self.assertIn("一定是酌減，不是全額准許", self.dam)
+        self.assertIn("而不生送達之效力", self.proc)
+        self.assertIn("PROC 的引文不能取自訴之聲明", self.proc)
+
+    def test_exp_keeps_civil_definition(self):
+        self.assertIn("只有標記詞也算", self.exp)
+        self.assertIn("民事不採刑事那種「只有標記詞不算」的規則", self.exp)
+        for text in ("尚合常情，益徵上開證人之證言", "亦應自行負擔上開管理費", "自屬瑕疵，且非無關重要", "偵查機關且須經偵查作為"):
+            self.assertIn(text, self.exp)
+        self.assertNotIn("法院要把一般經驗「明白寫成」判斷的前提，才標 EXP", self.exp)   # v0.7 容易誤讀的句子拿掉
+
+    def test_criminal_untouched(self):
+        for text in ("可證被告違約不履行", "一定是酌減", "民事不採刑事", "而不生送達之效力"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CRIMINAL)
+        self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.14c", "p6.8c"))
+
+    def test_versions_and_sampling(self):
+        from annotation.sample import FIRST_ID, OUT_NAME, PREV_NAMES
+        self.assertEqual((prompts_v6.MANUAL_VERSION, prompts_v6.PROMPT_VERSION), ("v0.8", "p6.2"))
+        self.assertEqual((OUT_NAME, FIRST_ID), ("annotation_civil_v6", 6001))
+        self.assertIn("annotation_civil_v5", PREV_NAMES)                  # v0.7 用過的判決不再抽
 
 if __name__ == "__main__":
     unittest.main()

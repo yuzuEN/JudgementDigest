@@ -16,7 +16,7 @@ v0.5 的驗證（沒有法律專業人員時的做法，見手冊第七節）：
 抽查只能估「精確度」（模型標出來的對不對），不能估「召回率」（模型漏標多少）。
 
 用法：
-    python -m annotation.spot_check export            # → artifacts/annotation_civil_v5/抽查表_v0.7.xlsx
+    python -m annotation.spot_check export            # → artifacts/annotation_civil_v6/抽查表_v0.8.xlsx
     python -m annotation.spot_check score             # 讀回填好的抽查表
 """
 import argparse
@@ -48,6 +48,7 @@ PREFER_BATCH = {"RULE": "random", "SUB": "enriched:SUB", "CONCL": "random", "EV"
                 "DAM": "enriched:DAM", "EXP": "enriched:EXP"}
 # v0.6：規則沒改的標籤只做回歸檢查（每類 10 個），確認沒有變差；其他照 --n 完整抽查
 # v0.7：EV、EXP 規則有改、SUB 會接收原本多標的 EV → 抽滿；PROC 只補爭點效，和 RULE、CONCL、DAM 一樣做回歸
+# v0.8：同 v0.7（EV、EXP、SUB 抽滿）；DAM 的方向、PROC 的送達與引文在回歸頁一併檢查
 REGRESSION = {"RULE": 10, "CONCL": 10, "DAM": 10, "PROC": 10}
 WIN = ("勝訴", "確認勝訴")
 LOSE = ("敗訴",)
@@ -252,6 +253,10 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
         ("v0.7：列舉證據（有⋯⋯可參／可證／附卷可查）之後直接涵攝，沒有評價證據 → 只標 SUB 或 CONCL，不是 EV；"
          "「足認」「足證」後面接的是法律要件 → SUB。只隱含常理的證詞評價（所述對己不利）→ EV，不是 EXP；"
          "常理接法律評價（約定是否允當）→ 不是 EXP。爭點效 → PROC。CL 包含大法官解釋、憲法法庭判決。"
+         "v0.8：證據或計算推出法律要件（違約、無資力）→ SUB；採信一方抗辯 → EV。判斷送達合不合法 → PROC；訴之聲明不是 PROC。"
+         "出現「逾此部分之請求」→ DAM 方向是酌減（回歸頁請一併看方向）。"
+         "EXP 照民事自己的規則判：只有標記詞（衡情、與常情有違）拿來推論事實仍算 EXP；"
+         "常情後面接的是法律評價或法律主張（允當、由誰負擔、是否瑕疵）不算；講制度不算；不要套用刑事 C8。"
          "SUB、EV、EXP 各抽 25 個；RULE、CONCL、DAM、PROC 各 10 個（回歸檢查）。"),
         "「套語」欄：幾乎逐字重複的固定寫法（例如販毒「衡情設若無利可圖」、人頭帳戶「一般人依其社會生活經驗⋯⋯當有所預見」），"
         "請選「是」；判定照常填。score 會另外列出排除套語後的精確度。",
