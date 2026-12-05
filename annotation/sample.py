@@ -18,8 +18,8 @@ v0.4 以前用的是 civil.insights._paragraphs()（400 字硬切），結果在
     python -m annotation.sample --cases civil_sample_3000.sqlite  # 讀抽出來的小檔案
     python -m annotation.sample --n-random 200 --n-enriched 30
 
-輸出：artifacts/annotation_civil_v4/annotation.sqlite 的 paragraphs 表，以及 meta.json。
-預設排除先前各輪（annotation_civil_v1、v2、v3）用過的判決，確保新版手冊以新段落驗證。
+輸出：artifacts/annotation_civil_v5/annotation.sqlite 的 paragraphs 表，以及 meta.json。
+預設排除先前各輪（annotation_civil_v1–v4）用過的判決，確保新版手冊以新段落驗證。
 重跑會清空 paragraphs 表重抽，但不動 annotations 表，請確認沒有已標註的資料再重跑。
 """
 import argparse
@@ -38,9 +38,9 @@ import config  # noqa: E402
 from annotation.cues import CUES  # noqa: E402
 from annotation.structure import units  # noqa: E402
 
-OUT_NAME = "annotation_civil_v4"     # v0.6；v0.3 在 annotation_civil_v1、v0.4 在 v2、v0.5 在 v3
-PREV_NAMES = ("annotation_civil_v1", "annotation_civil_v2", "annotation_civil_v3")  # 先前各輪：抽樣時排除這些輪用過的判決
-FIRST_ID = 4001          # v0.6；v0.5 為 3001 起、v0.4 為 2001 起、v0.3 為 1001 起、更早的 samples 為 1–528
+OUT_NAME = "annotation_civil_v5"     # v0.7；v0.3 在 annotation_civil_v1、v0.4 在 v2、v0.5 在 v3、v0.6 在 v4
+PREV_NAMES = ("annotation_civil_v1", "annotation_civil_v2", "annotation_civil_v3", "annotation_civil_v4")  # 先前各輪：抽樣時排除這些輪用過的判決
+FIRST_ID = 5001          # v0.7；v0.6 為 4001 起、v0.5 為 3001 起、v0.4 為 2001 起、v0.3 為 1001 起、更早的 samples 為 1–528
 MIN_LEN = 20             # 少於 20 字不標（手冊規則）
 MAX_UNIT = 1200          # 論點單位的長度上限（v0.5 以 3,000 件判決測試選定）
 CONTEXT = 300            # 前後文只取相鄰單位的末／首 300 字：單位較長，整段放進去費用會變成三倍
@@ -106,6 +106,16 @@ def split_case(case_id: int, category: str, court: str, outcome=None, grant_rati
     return out
 
 
+def require_existing(dbs) -> None:
+    """--exclude 列的資料庫都要存在，否則停下來（v0.7）。
+    used_case_ids 會略過不存在的檔案：路徑打錯（例如 JD_ARTIFACTS_DIR 沒設、資料夾名稱打錯）時會默默少排除一輪，
+    新樣本可能重複抽到先前抽查用過的判決，而且不會有任何提示。"""
+    missing = [str(db) for db in dbs if not Path(db).exists()]
+    if missing:
+        raise SystemExit("找不到要排除的資料庫（路徑打錯，或資料放在別的地方）：\n  " + "\n  ".join(missing)
+                         + "\n請用 --exclude 列出實際的路徑；確定那一輪不存在，就把它從 --exclude 拿掉。")
+
+
 def used_case_ids(dbs) -> set:
     """先前各輪抽過的判決 id。新一輪的手冊由先前的抽查結果導出，驗證不能再用同一批判決。"""
     used = set()
@@ -129,6 +139,9 @@ def build_sample(cases_db: Path, out_db: Path, n_random: int, n_enriched: int, s
     out_db.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(out_db)) as out:
         out.executescript(SCHEMA)
+        # 已經有標註的資料庫不能重抽：下面會刪掉舊段落，標註就對不到段落了（v0.7 起擋下）
+        if out.execute("SELECT COUNT(*) FROM annotations").fetchone()[0]:
+            raise SystemExit(f"{out_db} 已經有標註了；重抽會刪掉段落、留下對不到的標註。要重抽請換一個 --out")
         out.execute("DELETE FROM paragraphs")
         out.executemany(
             "INSERT INTO paragraphs (sample_id, case_id, para_idx, n_paras, position, batch, category, prev_text, "
@@ -219,11 +232,12 @@ def main():
     ap.add_argument("--out", type=Path, default=config.ARTIFACTS_DIR / OUT_NAME / "annotation.sqlite")
     ap.add_argument("--n-random", type=int, default=200)
     ap.add_argument("--n-enriched", type=int, default=30, help="每個加抽類別的段數")
-    ap.add_argument("--seed", type=int, default=20261114)
+    ap.add_argument("--seed", type=int, default=20261205)
     ap.add_argument("--exclude", type=Path, nargs="*",
                     default=[config.ARTIFACTS_DIR / n / "annotation.sqlite" for n in PREV_NAMES],
                     help="排除這些資料庫用過的判決（預設：先前各輪）")
     args = ap.parse_args()
+    require_existing(args.exclude)
     exclude = used_case_ids(args.exclude)
     print(f"排除先前各輪用過的判決：{len(exclude)} 件")
     counts = build_sample(args.cases, args.out, args.n_random, args.n_enriched, args.seed, exclude)
