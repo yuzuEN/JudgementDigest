@@ -264,7 +264,7 @@ class TestCriminalVersion(unittest.TestCase):
     """刑事有自己的版本號（p6.1c 起；目前見 prompts_v6.PROMPT_VERSION_CRIMINAL），民事 p6.0 的 prompt 不受影響。"""
 
     def test_versions_are_separate(self):
-        self.assertEqual((DOMAINS["civil"]["manual_version"], DOMAINS["civil"]["prompt_version"]), ("v0.8", "p6.2"))
+        self.assertEqual((DOMAINS["civil"]["manual_version"], DOMAINS["civil"]["prompt_version"]), ("v0.9", "p6.3"))
         self.assertEqual((DOMAINS["criminal"]["manual_version"], DOMAINS["criminal"]["prompt_version"]),
                          (CUR_MANUAL, CUR_PROMPT))
         for text in ("刑事補充", "撤回告訴", "過苛", "刑罰反應力薄弱"):
@@ -736,7 +736,8 @@ class TestCivilV07(unittest.TestCase):
 
     def test_regression(self):
         from annotation.spot_check import REGRESSION
-        self.assertEqual(REGRESSION, {"RULE": 10, "CONCL": 10, "DAM": 10, "PROC": 10})
+        for label in ("SUB", "EV", "EXP"):
+            self.assertNotIn(label, REGRESSION)                          # v0.7 起規則有改的抽滿
 
     def test_guide_export_keeps_p60(self):
         """網站現有的 annotation_guide_v1 是 p6.0：民事改成 p6.1 後，沒指定版本也照樣匯出 p6.0，手冊版本從資料讀。"""
@@ -796,11 +797,50 @@ class TestCivilV08(unittest.TestCase):
             self.assertNotIn(text, prompts_v6.SYSTEM_CRIMINAL)
         self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.14c", "p6.8c"))
 
-    def test_versions_and_sampling(self):
-        from annotation.sample import FIRST_ID, OUT_NAME, PREV_NAMES
-        self.assertEqual((prompts_v6.MANUAL_VERSION, prompts_v6.PROMPT_VERSION), ("v0.8", "p6.2"))
-        self.assertEqual((OUT_NAME, FIRST_ID), ("annotation_civil_v6", 6001))
+    def test_previous_rounds_excluded(self):
+        from annotation.sample import PREV_NAMES
         self.assertIn("annotation_civil_v5", PREV_NAMES)                  # v0.7 用過的判決不再抽
+
+
+class TestCivilV09(unittest.TestCase):
+    """民事 v0.9（p6.3）：常情接法律評價用語不是 EXP、解釋契約的常情不是 EXP；確認利益 → PROC；法規標準 → SUB；
+    證言可信度 → 明示評價；引文必須是法院自己的判斷；轉述不起訴處分 → NONE；CONCL、DAM 回歸 17 筆；PROC 回歸先放非例行。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CIVIL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【DAM 給付額酌定】")]
+        self.exp = s[s.index("民事補充"):s.index("【EQUITY 法律原則】")]
+
+    def test_exp(self):
+        for text in ("貶損（社會評價）、過失、與有過失、得以避免、顯失公平", "是否足以貶損原告之社會上地位", "顯然得以避免其損害之發生",
+                     "該等增設內容亦非合理", "解釋契約、探求當事人真意時用的常情", "應不致僅簡略記載"):
+            self.assertIn(text, self.exp)
+
+    def test_ev_and_quotes(self):
+        for text in ("接著認定不具確認利益）→ 只標 PROC", "不符溫泉標準」→ SUB", "證言本身可不可信（偏頗、前後矛盾"):
+            self.assertIn(text, self.ev)
+        head = self.s[self.s.index("== 標籤（民事"):self.s.index("【RULE 規範陳述")]
+        for text in ("必須是「法院自己」完成那個動作的句子", "依民事訴訟法第78條，判決如主文", "由檢察官為不起訴處分"):
+            self.assertIn(text, head)
+
+    def test_criminal_untouched(self):
+        for text in ("必須是「法院自己」完成那個動作的句子", "不符溫泉標準", "解釋契約、探求當事人真意時用的常情"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CRIMINAL)
+        self.assertEqual(prompts_v6.PROMPT_VERSION_CRIMINAL, "p6.8c")
+
+    def test_versions_sampling_regression(self):
+        from annotation.sample import FIRST_ID, OUT_NAME, PREV_NAMES
+        from annotation.spot_check import PROC_NONROUTINE, REGRESSION, ROUTINE_PROC
+        self.assertEqual((prompts_v6.MANUAL_VERSION, prompts_v6.PROMPT_VERSION), ("v0.9", "p6.3"))
+        self.assertEqual((OUT_NAME, FIRST_ID), ("annotation_civil_v7", 7001))
+        self.assertIn("annotation_civil_v6", PREV_NAMES)
+        self.assertEqual(REGRESSION, {"RULE": 10, "CONCL": 17, "DAM": 17, "PROC": 10})
+        self.assertEqual(PROC_NONROUTINE, 3)
+        self.assertTrue(ROUTINE_PROC.search("其假執行之聲請因訴之駁回而失所依附"))
+        self.assertTrue(ROUTINE_PROC.search("本件訴訟費用額，依後附計算書確定"))
+        self.assertTrue(ROUTINE_PROC.search("因訴之駁回而失所依據，應併予駁回"))
+        self.assertFalse(ROUTINE_PROC.search("故114年2月19日之送達於法不合，而不生送達之效力"))
 
 if __name__ == "__main__":
     unittest.main()

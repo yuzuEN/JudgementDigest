@@ -1,5 +1,5 @@
 """
-以 Claude API 標註 sample.py（民事，手冊 v0.8、prompt p6.2）或 sample_criminal.py（刑事，手冊 v0.14c、prompt p6.8c）
+以 Claude API 標註 sample.py（民事，手冊 v0.9、prompt p6.3）或 sample_criminal.py（刑事，手冊 v0.14c、prompt p6.8c）
 抽出的段落，寫入 annotations 表。
 刑民自動判斷：資料庫的 batch 全部以 criminal 開頭就用刑事的 prompt 與標籤，否則用民事；也可用 --domain 指定。
 

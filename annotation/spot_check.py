@@ -16,7 +16,7 @@ v0.5 的驗證（沒有法律專業人員時的做法，見手冊第七節）：
 抽查只能估「精確度」（模型標出來的對不對），不能估「召回率」（模型漏標多少）。
 
 用法：
-    python -m annotation.spot_check export            # → artifacts/annotation_civil_v6/抽查表_v0.8.xlsx
+    python -m annotation.spot_check export            # → artifacts/annotation_civil_v7/抽查表_v0.9.xlsx
     python -m annotation.spot_check score             # 讀回填好的抽查表
 """
 import argparse
@@ -24,6 +24,7 @@ import collections
 import itertools
 import math
 import random
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -49,7 +50,13 @@ PREFER_BATCH = {"RULE": "random", "SUB": "enriched:SUB", "CONCL": "random", "EV"
 # v0.6：規則沒改的標籤只做回歸檢查（每類 10 個），確認沒有變差；其他照 --n 完整抽查
 # v0.7：EV、EXP 規則有改、SUB 會接收原本多標的 EV → 抽滿；PROC 只補爭點效，和 RULE、CONCL、DAM 一樣做回歸
 # v0.8：同 v0.7（EV、EXP、SUB 抽滿）；DAM 的方向、PROC 的送達與引文在回歸頁一併檢查
-REGRESSION = {"RULE": 10, "CONCL": 10, "DAM": 10, "PROC": 10}
+# v0.9：網站有顯示的 CONCL、DAM 改抽 17 個（全對時 95% 下界 0.816，才能說達標；10 個全對也只有 0.722）；
+#       RULE、PROC 網站不顯示，維持 10 個，只看有沒有變差
+REGRESSION = {"RULE": 10, "CONCL": 17, "DAM": 17, "PROC": 10}
+# v0.9：民事 PROC 的回歸頁幾乎都是假執行、訴訟費用的套語（v0.8：10 筆裡 9 筆），新規則（送達、訴之聲明、爭點效、逾時提出）驗證不到。
+# 引文符合 ROUTINE_PROC 的算例行；回歸頁先放最多 PROC_NONROUTINE 筆非例行的，其餘照原本的順序。
+ROUTINE_PROC = re.compile(r"假執行|擔保|訴訟費用|失所(?:依附|附麗|依據|依憑)")
+PROC_NONROUTINE = 3
 WIN = ("勝訴", "確認勝訴")
 LOSE = ("敗訴",)
 VERDICTS = ("符合", "不符合", "不確定")
@@ -257,7 +264,11 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
          "出現「逾此部分之請求」→ DAM 方向是酌減（回歸頁請一併看方向）。"
          "EXP 照民事自己的規則判：只有標記詞（衡情、與常情有違）拿來推論事實仍算 EXP；"
          "常情後面接的是法律評價或法律主張（允當、由誰負擔、是否瑕疵）不算；講制度不算；不要套用刑事 C8。"
-         "SUB、EV、EXP 各抽 25 個；RULE、CONCL、DAM、PROC 各 10 個（回歸檢查）。"),
+         "v0.9：常情的結論是法律要件或法律評價（貶損、過失、得以避免、顯失公平、合理）→ 不是 EXP；"
+         "解釋契約、探求真意時用的常情 → 不是 EXP（解釋契約是 SUB）。列舉證據後接確認利益 → PROC；比對法規標準 → SUB、比對市場行情 → EV；"
+         "評價證言可信度的 basis 是明示評價。引文必須是法院自己完成判斷的句子（不是判例原文、當事人主張、套語、列舉證據）。"
+         "轉述不起訴處分 → NONE。"
+         "SUB、EV、EXP 各抽 25 個；CONCL、DAM 各 17 個；RULE、PROC 各 10 個（回歸；PROC 先放至多 3 筆非假執行、非訴訟費用的段落）。"),
         "「套語」欄：幾乎逐字重複的固定寫法（例如販毒「衡情設若無利可圖」、人頭帳戶「一般人依其社會生活經驗⋯⋯當有所預見」），"
         "請選「是」；判定照常填。score 會另外列出排除套語後的精確度。",
         "EV 的「傾向／方向」後面括號是 basis（明示評價／依證據推論）。",
@@ -281,7 +292,11 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
         rest = [s for s in cand if paras[s][0] != prefer]
         rng.shuffle(pref)
         rng.shuffle(rest)
-        chosen = (pref + rest)[:regression.get(label, n_per_label)]
+        order = pref + rest
+        if label == "PROC" and not criminal and label in regression:
+            unusual = [s for s in order if not ROUTINE_PROC.search(first_quote(runs[s], label)[1] or "")][:PROC_NONROUTINE]
+            order = unusual + [s for s in order if s not in unusual]
+        chosen = order[:regression.get(label, n_per_label)]
         for i, s in enumerate(sorted(chosen), start=2):
             batch, text = paras[s]
             pol, quote = first_quote(runs[s], label)
