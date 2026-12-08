@@ -74,6 +74,13 @@ class TestThirdParties(unittest.TestCase):
         self.assertEqual(out, "被告【被告】施用海洛因，被害人【關係人1】、證人【關係人2】到庭，【被告】之辯護人【代理人】。")
 
 
+class TestCandidateNames(unittest.TestCase):
+    def test_four_char_results_glued_to_words_are_dropped(self):
+        from retrieval.criminal_fulltext import candidate_names
+        got = candidate_names(["許王欽訴", "郭文忠達", "孫高宇慶", "歐陽志明", "黎氏映雪", "陳小華", "林小", "海洛因", "楊大哥"])
+        self.assertEqual(sorted(got), sorted(["歐陽志明", "黎氏映雪", "陳小華"]))
+
+
 class TestDocumentFrequency(unittest.TestCase):
     def test_counts_documents_across_line_breaks(self):
         df = name_document_frequency({"陳小華", "林美玉"}, ["陳小\n華到庭，陳小華", "林美玉", "無關"])

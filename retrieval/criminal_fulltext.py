@@ -17,7 +17,7 @@ party_roles)，row 和 --src 的 cases.row 相同。--src 的 cases 表與 index
 
 加 --ner（retrieval.ner_criminal 的 CKIP 人名辨識結果，以 jid 對應）時，另外把辨識到、不是當事人的人名換成【關係人】
 （多人時編號），輸出到 retrieval_criminal_v2_ckip。owner 的原則是「寧可少遮也不要誤遮」，篩得比民事保守：
-先過民事的 masking.usable_person_names，再只留 3–4 個字、第一個字是姓、不含毒品或法律用語、
+先過民事的 masking.usable_person_names，再只留 3 個字、第一個字是姓（四個字的只收複姓與「黎氏映雪」這種越南名字）、不含毒品或法律用語、
 而且在全部判決裡出現不超過 MAX_DF 件的名字（一般詞會出現在很多件，第三人的名字很少重複）。
 兩個字的辨識結果一律不遮。仍然不用稱謂或姓氏表從內文猜名字。
 """
@@ -44,7 +44,8 @@ MAX_DF = 20
 _NOT_THIRD_PARTY = re.compile(
     r"毒品|海洛|安非|非他|甲基|愷他|凱他|他命|大麻|嗎啡|古柯|搖頭|施用|施打|販賣|轉讓|持有|吸食|注射|"
     r"被告|法院|法官|檢察|判決|裁定|徒刑|罰金|拘役|緩刑|刑法|條例|公司|分局|派出所|警察|員警|證人|被害|告訴|"
-    r"簡易|審判|程序|陳述|供述|筆錄|鑑定|自白|犯罪|共犯|累犯|竊盜|詐欺|洗錢|傷害|酒駕|駕駛|車輛|機車")
+    r"簡易|審判|程序|陳述|供述|筆錄|鑑定|自白|犯罪|共犯|累犯|竊盜|詐欺|洗錢|傷害|酒駕|駕駛|車輛|機車|"
+    r"(?:大哥|大姐|大姊|小姐|先生|太太|老師|阿姨|老闆|哥哥|姐姐|姊姊)$")     # 「楊大哥」是稱呼，不是名字
 
 # 當事人欄位：多人以「；」「、」等分隔；「王 韡」這種字中間有空白的名字不能在空白處切開
 _SPLIT = re.compile(r"[；;、,，]+")
@@ -127,8 +128,14 @@ def candidate_names(names: Iterable[str]) -> List[str]:
     """人名辨識的結果裡，保守地可以當第三人名字的（還沒看出現件數）。
     民事的 usable_person_names 不給 rare_two_char、common_words：兩個字的、名字中間有「伊」的都不收。"""
     return [n for n in usable_person_names(names, set(), None)
-            if 3 <= len(n) <= 4 and (n[0] in _YI_SURNAMES or n[:2] in _COMPOUND_SURNAMES)
+            if (len(n) == 3 and n[0] in _YI_SURNAMES or len(n) == 4 and _four_char_name(n))
             and not _NOT_THIRD_PARTY.search(n)]
+
+
+def _four_char_name(n: str) -> bool:
+    """四個字的辨識結果多半是三個字的名字黏了前後的字（「案經許王欽訴由」→「許王欽訴」、「與郭文忠達成和解」→「郭文忠達」），
+    遮掉會吃掉句子裡的字。只收複姓（「歐陽芷伊」）和越南名字（「黎氏映雪」）；冠夫姓（「雷吳阿桂」）寧可不遮。"""
+    return n[:2] in _COMPOUND_SURNAMES or (n[0] in _YI_SURNAMES and n[1] == "氏")
 
 
 def name_document_frequency(names: Iterable[str], texts: Iterable[str]) -> Dict[str, int]:
