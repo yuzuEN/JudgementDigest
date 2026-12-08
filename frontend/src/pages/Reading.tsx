@@ -4,10 +4,10 @@ import { useParams } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
 import { api } from "../api/client";
-import type { Guide, GuideFunction } from "../api/types";
+import type { Guide, GuideFunction, LiveReasoning } from "../api/types";
 import { Bar } from "../components/casey/Bars";
 import { OutcomeChip } from "../components/casey/OutcomeChip";
-import { MarkedText, partIn, ReasoningCard, shownGroups } from "../components/casey/Reasoning";
+import { type LiveView, MarkedText, partIn, ReasoningCard, shownGroups } from "../components/casey/Reasoning";
 import { MidLabels } from "../components/casey/MidLabels";
 import { Disclosure } from "../components/casey/Disclosure";
 import { InfoRow, JumpLinks, OriginalLink } from "../components/casey/ReadingParts";
@@ -30,6 +30,10 @@ const FUNCTIONS: { id: GuideFunction; label: string; on: string; swatch: string 
 
 const yuan = (n: number) => Math.round(n).toLocaleString("en-US");
 
+/** 當場標註：標註中每幾秒查一次；查超過 POLL_MAX 次（約 5 分鐘）就請使用者稍後重新整理 */
+export const POLL_MS = 4000;
+const POLL_MAX = 75;
+
 export default function Reading() {
   const { source = "civil", caseId = "" } = useParams();
   const [guide, setGuide] = useState<Guide | null>(null);
@@ -38,11 +42,45 @@ export default function Reading() {
   const [active, setActive] = useState<number | null>(null);   // 「法院怎麼認定」選到的項目
   const [jump, setJump] = useState(0);                          // 每點一次加一：再點同一句也要捲過去
 
+  const [live, setLive] = useState<LiveView | null>(null);       // 當場標註的狀態（民事）
+
   const load = useCallback(() => {
     setError("");
     api.guide(source, Number(caseId)).then(setGuide).catch((e: Error) => setError(e.message));
   }, [source, caseId]);
   useEffect(load, [load]);
+
+  // 當場標註「法院怎麼認定」（backend/live_reasoning.py）：還沒標或上次失敗 → 打開時自動開始一次；
+  // 標註中 → 每 POLL_MS 查一次，標好了就把結果放進 guide。已經標好的判決不會再呼叫。
+  useEffect(() => {
+    if (source !== "civil" || !guide || guide.reasoning) { setLive(null); return; }
+    const id = Number(caseId);
+    const initial = guide.reasoning_status ?? null;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let polls = 0;
+    const fail = () => { if (!cancelled) setLive("failed"); };
+    const apply = (r: LiveReasoning) => {
+      if (cancelled) return;
+      if (r.status === "done" && r.reasoning) {
+        setGuide((g) => (g ? { ...g, reasoning: r.reasoning, reasoning_status: "done" } : g));
+        return;
+      }
+      setLive(r.status);
+      if (r.status !== "pending") return;
+      if (polls++ >= POLL_MAX) { setLive("slow"); return; }
+      timer = setTimeout(() => api.reasoningStatus(id).then(apply).catch(fail), POLL_MS);
+    };
+    if (initial === "none" || initial === "failed") {
+      setLive("pending");
+      api.startReasoning(id).then(apply).catch(fail);
+    } else {
+      apply({ status: initial ?? "unavailable" });
+    }
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [source, caseId, guide]);
+  // 「再試一次」：把狀態改回 none，上面的 effect 會重新開始
+  const retryLive = () => setGuide((g) => (g ? { ...g, reasoning_status: "none" } : g));
   useEffect(() => setActive(null), [guide]);
   const activeItem = active === null ? null : guide?.reasoning?.items[active] ?? null;
   useEffect(() => {
@@ -123,7 +161,7 @@ export default function Reading() {
                 </div>
               </Card>
 
-              <ReasoningCard reasoning={guide.reasoning} active={active} onSelect={select} />
+              <ReasoningCard reasoning={guide.reasoning} active={active} onSelect={select} live={live} onRetry={retryLive} />
 
             </aside>
 

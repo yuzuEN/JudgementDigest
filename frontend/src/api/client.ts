@@ -8,6 +8,7 @@ import type {
   FollowupResponse,
   Guide,
   Health,
+  LiveReasoning,
   Options,
 } from "./types";
 
@@ -17,12 +18,28 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 這支手機（瀏覽器）的代號，存在 localStorage。後端用它計次：公開試用時大家掃 QR code 連進來，
+ * 同一個 Wi-Fi 或經過通道時大家的 IP 都一樣，只看 IP 會互相擋到（backend/main.py 的 client_key）。
+ * 只是隨機字串，不含任何個人資料；瀏覽器不能存（例如無痕模式）時每次重新產生。
+ */
+const DEVICE_KEY = "jd-device-id";
+export function deviceId(): string {
+  try {
+    const saved = localStorage.getItem(DEVICE_KEY);
+    if (saved && /^[A-Za-z0-9-]{8,64}$/.test(saved)) return saved;
+  } catch { /* 無痕模式等不能用 localStorage */ }
+  const id = globalThis.crypto?.randomUUID?.() ?? `d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  try { localStorage.setItem(DEVICE_KEY, id); } catch { /* 同上 */ }
+  return id;
+}
+
 async function request<T>(path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method: body === undefined ? "GET" : "POST",
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers: body === undefined ? { "X-Device-Id": deviceId() } : { "Content-Type": "application/json", "X-Device-Id": deviceId() },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -60,4 +77,8 @@ export const api = {
   civilReport: (input: CivilInput) => reportRequest<CivilReport>("/civil/report", input),
   criminalReport: (text: string) => reportRequest<CriminalReport>("/criminal/predict", { text }),
   guide: (source: string, caseId: number) => request<Guide>(`/judgments/${source}/${caseId}/guide`),
+  /** 開始當場標註（民事）；已經標好或正在標的不會重複花錢 */
+  startReasoning: (caseId: number) => request<LiveReasoning>(`/judgments/civil/${caseId}/reasoning`, {}),
+  /** 查當場標註的進度；done 時一併回傳結果 */
+  reasoningStatus: (caseId: number) => request<LiveReasoning>(`/judgments/civil/${caseId}/reasoning`),
 };

@@ -7,6 +7,7 @@
 回應裡的 mock、source、labeler 會說明是哪一種，前端據此標示「示例資料」。
 """
 import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -17,6 +18,7 @@ from backend.civil_service import CivilService
 from backend.criminal_service import CriminalService
 from backend.llm.limits import UsageLimiter
 from backend.llm.tasks import followup_questions, rewrite_claim
+from backend.live_reasoning import LiveReasoning
 from backend.quality import looks_like_dispute
 from backend.settings import Settings
 from retrieval.masking import TAGS, mask
@@ -30,16 +32,37 @@ def client_ip(request: Request) -> str:
     return request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown")
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+_DEVICE_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+
+
+def client_key(request: Request) -> str:
+    """計次用的使用者代號。公開試用時大家掃 QR code 從手機連進來：
+    - 同一個 Wi-Fi 的手機對外常常是同一個 IP；經過 Cloudflare Tunnel 時，nginx 看到的 IP 全都是通道本身
+    所以優先用前端存在瀏覽器裡的裝置代號（X-Device-Id），其次是 Cloudflare 轉來的真實 IP，最後才是 X-Real-IP。
+    裝置代號可以被偽造，所以另外有全站每天的上限與花費上限擋著（backend/live_reasoning.py）。"""
+    device = request.headers.get("x-device-id", "")
+    if _DEVICE_RE.match(device):
+        return f"device:{device}"
+    return request.headers.get("cf-connecting-ip") or client_ip(request)
+
+
+def create_app(settings: Optional[Settings] = None, live_client=None) -> FastAPI:
+    """live_client：測試用的假 Claude client（當場標註）；None 時有 ANTHROPIC_API_KEY 就用真的。"""
     settings = settings or Settings.from_env()
     civil = CivilService(settings.artifacts_dir, force_mock=settings.mode == "mock")
     criminal = CriminalService(settings.artifacts_dir, force_mock=settings.mode == "mock")       # 罪名、法條、刑度、相似判決
     llm_client = llm.create_client(settings.llm_provider, settings.llm_model, settings.llm_api_key)
     llm_limit = UsageLimiter(settings.llm_per_ip_hour, settings.llm_per_day)
+    if settings.live_reasoning and not civil.mock:
+        civil.live = LiveReasoning(settings.live_dir, civil.db_path, runs=settings.live_runs,
+                                   per_day=settings.live_per_day, per_device_hour=settings.live_per_user_hour,
+                                   usd_per_day=settings.live_usd_per_day, client=live_client)
+        if not civil.live.enabled:
+            logger.warning("JD_LIVE_REASONING 開了，但沒有 ANTHROPIC_API_KEY 或民事檢索庫，當場標註不會啟用")
     app = FastAPI(title="類案判決參考平台 API", version="0.1.0",
                   description="刑事及民事類案判決參考平台。結果是「類似案件如果打到判決」的統計參考，不是法律意見。")
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"],
-                       allow_headers=["Content-Type"])
+                       allow_headers=["Content-Type", "X-Device-Id"])
     api = APIRouter(prefix="/api")
 
     @api.get("/health", response_model=schemas.Health)
@@ -72,7 +95,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         fallback = None
         if req.allow_llm and available and not looks_like_dispute(req.text):
             fallback = "not_dispute"
-        elif req.allow_llm and available and not llm_limit.allow(client_ip(request)):
+        elif req.allow_llm and available and not llm_limit.allow(client_key(request)):
             fallback = "limited"
         elif req.allow_llm and available:
             try:
@@ -95,7 +118,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             return {"source": "none", "fallback": "no_llm"}
         if not looks_like_dispute(req.text):
             return {"source": "none", "fallback": "not_dispute"}
-        if not llm_limit.allow(client_ip(request)):
+        if not llm_limit.allow(client_key(request)):
             return {"source": "none", "fallback": "limited"}
         try:
             return {**rewrite_claim(llm_client, req.mid, req.text, req.case_type, role=req.role), "source": "llm"}
@@ -141,7 +164,29 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(404, "找不到這件判決")
         return result
 
+    @api.get("/judgments/civil/{case_id}/reasoning", response_model=schemas.LiveReasoningResponse)
+    def reasoning_status(case_id: int):
+        """當場標註的進度：前端在 pending 時每幾秒查一次，done 時一併回傳結果。"""
+        result = civil.live_reasoning(case_id)
+        if result is None:
+            raise HTTPException(404, "找不到這件判決")
+        return result
+
+    @api.post("/judgments/civil/{case_id}/reasoning", response_model=schemas.LiveReasoningResponse)
+    def reasoning_start(case_id: int, request: Request):
+        """開始當場標註「法院怎麼認定」。已經標好、正在標的不會重複呼叫；超過上限回傳 limited 或 budget。"""
+        result = civil.live_reasoning(case_id, client_key(request))
+        if result is None:
+            raise HTTPException(404, "找不到這件判決")
+        return result
+
+    @api.get("/admin/live")
+    def live_summary():
+        """當場標註今天標了幾件、花了多少（只回傳統計，沒有個資）。"""
+        return civil.live.summary() if civil.live else {"enabled": False}
+
     app.include_router(api)
+    app.state.live = civil.live            # 測試用
     return app
 
 

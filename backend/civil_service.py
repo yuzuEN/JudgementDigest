@@ -101,6 +101,7 @@ class CivilService:
         self.defense_index: Optional[TfidfIndex] = None     # 被告答辯的檢索索引（選用）
         self.db_path: Optional[Path] = None
         self.reasoning_db = reasoning_store.db_path(artifacts_dir)   # 判決導讀「法院怎麼認定」，選用
+        self.live = None          # 當場標註（backend/live_reasoning.py），main.create_app 依設定接上
         if force_mock:
             return
         model_dir = model_service.artifact_dir(artifacts_dir)
@@ -345,7 +346,11 @@ class CivilService:
 
     def _attach_reasoning(self, cases: List[Dict]) -> None:
         """有標註的判決附上「法院怎麼認定」（列表摘要與「可能的金額」分頁用）；沒有 guide.sqlite 時什麼都不做。"""
-        found = reasoning_store.briefs(self.reasoning_db, [c["case_id"] for c in cases], self._court_text)
+        ids = [c["case_id"] for c in cases]
+        found = reasoning_store.briefs(self.reasoning_db, ids, self._court_text)
+        if self.live is not None and self.live.enabled:     # 當場標註過的判決也附上（預先標好的優先）
+            rest = [i for i in ids if i not in found]
+            found.update(reasoning_store.briefs(self.live.guide_db, rest, self._court_text))
         for case in cases:
             if case["case_id"] in found:
                 case["reasoning"] = found[case["case_id"]]
@@ -477,6 +482,35 @@ class CivilService:
         r = found[0]
         s = self._query("SELECT claim, defense, court FROM sections WHERE id = ?", (case_id,))[0]
         paragraphs = guide_paragraphs(s["claim"], s["defense"], s["court"])
-        return {"case": self._case(r, 0.0), "paragraphs": paragraphs,
-                "reasoning": reasoning_store.for_case(self.reasoning_db, case_id, s["court"], paragraphs),
-                "labeler": GUIDE_LABELER, "mock": False}
+        reasoning = self._reasoning(case_id, s["court"], paragraphs)
+        status = "done" if reasoning else (self.live.status(case_id) if self.live else "unavailable")
+        if status == "done" and reasoning is None:
+            status = "empty"       # 標完了但沒有可顯示的項目（例如整篇都是 NONE、引文都對不上），前端不再重標
+        return {"case": self._case(r, 0.0), "paragraphs": paragraphs, "reasoning": reasoning,
+                "reasoning_status": status, "labeler": GUIDE_LABELER, "mock": False}
+
+    def _reasoning(self, case_id: int, court: str, paragraphs) -> Optional[Dict]:
+        """預先標好的（annotation_guide_v1）優先；沒有再讀當場標註的快取。"""
+        found = reasoning_store.for_case(self.reasoning_db, case_id, court, paragraphs)
+        if found is None and self.live is not None and self.live.enabled:
+            found = reasoning_store.for_case(self.live.guide_db, case_id, court, paragraphs)
+        return found
+
+    def live_reasoning(self, case_id: int, who: Optional[str] = None) -> Optional[Dict]:
+        """當場標註：who 給了就開始標（POST），沒給只查狀態（GET）。找不到判決回傳 None。"""
+        if self.mock or self.db_path is None:
+            return None
+        found = self._query("SELECT claim, defense, court FROM sections WHERE id = ?", (case_id,))
+        if not found:
+            return None
+        s = found[0]
+        paragraphs = guide_paragraphs(s["claim"], s["defense"], s["court"])
+        reasoning = self._reasoning(case_id, s["court"], paragraphs)
+        if reasoning is not None:
+            return {"status": "done", "reasoning": reasoning}
+        if self.live is None:
+            return {"status": "unavailable", "reasoning": None}
+        status = self.live.request(case_id, who) if who is not None else self.live.status(case_id)
+        if status == "done":       # 標完了但沒有可顯示的項目
+            status = "empty"
+        return {"status": status, "reasoning": None}

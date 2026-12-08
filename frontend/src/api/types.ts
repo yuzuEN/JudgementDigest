@@ -261,11 +261,25 @@ export interface Reasoning {
   items: ReasoningItem[];
 }
 
+/**
+ * 當場標註「法院怎麼認定」的狀態（backend/live_reasoning.py）：
+ * done 有結果；none 還沒標（打開導讀時自動開始）；pending 標註中；failed 失敗（可以再試）；
+ * empty 標完了但沒有可顯示的項目；limited 這支手機這一小時的次數用完；budget 今天的額度用完；unavailable 沒開這個功能
+ */
+export type ReasoningStatus = "done" | "none" | "pending" | "failed" | "empty" | "limited" | "budget" | "unavailable";
+
+export interface LiveReasoning {
+  status: ReasoningStatus;
+  reasoning?: Reasoning | null;
+}
+
 export interface Guide {
   case: SimilarCase;
   paragraphs: { function: GuideFunction; label: string; text: string }[];
   /** 民事「法院怎麼認定」：有標註的判決才有，沒有時是 null 或不存在 */
   reasoning?: Reasoning | null;
+  /** 當場標註的狀態；舊版後端與刑事沒有這個欄位 */
+  reasoning_status?: ReasoningStatus | null;
   /** 刑事導讀：全文依原本順序分段；沒有全文時是 null（只顯示摘要與原文連結） */
   criminal?: {
     source: "judgment" | "dataset";

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Card } from "@/components/ui/card";
-import type { Reasoning, ReasoningItem, ReasoningPart, ReasoningQuote, SimilarCase } from "../../api/types";
+import type { Reasoning, ReasoningItem, ReasoningPart, ReasoningQuote, ReasoningStatus, SimilarCase } from "../../api/types";
 import { outcomeLabel, outcomeTone } from "../../format";
 import { InfoLink } from "../Common";
 import { LinkButton } from "../LinkButton";
@@ -32,13 +32,28 @@ export const REASONING_GROUPS: { label: string; title: string; hint: string }[] 
  * v0.6 抽查（290 個論點單位 × 3 次）：DAM 25/25、SUB 24/25、EXP 23/24；CONCL 沿用 v0.5 的 25/25（v0.6 回歸 10/10）。
  * EV 整體 21/25；匯出時只留引文通過規則十的（annotation/guide_batch.py），這部分是 19/20 → note。
  * BOP 沒有抽查過，不顯示。
+ * 2026-12 更新（手冊 v0.9，當場標註用 p6.3）：SUB 25/25、EV 24/25、CONCL 16/16、DAM 17/17 都達標。
+ * EXP 四輪抽查（v0.6–v0.9）的界線一直不穩定，v0.9 只有 17/25，刑事也不顯示 → 不再顯示。
+ * EV 維持 note：25 筆裡 11 筆是一造辯論的套語，排除後是 13/14，仍請使用者對照原文。
  */
 export const REASONING_SHOWN: Record<string, "ok" | "note"> = {
   CONCL: "ok",
   SUB: "ok",
   DAM: "ok",
-  EXP: "ok",
   EV: "note",
+};
+
+/** 當場標註的畫面狀態：後端的 ReasoningStatus，加上前端自己判斷的 slow（等太久） */
+export type LiveView = ReasoningStatus | "slow";
+
+/** 卡片上還沒有結果時要顯示的說明；null 表示不顯示卡片 */
+export const LIVE_MESSAGES: Partial<Record<LiveView, string>> = {
+  pending: "AI 正在閱讀這件判決的法院判斷，整理「法院怎麼認定」，大約需要一分鐘。可以先看判決全文，好了會自動出現。",
+  slow: "整理的時間比預期久，請稍後重新整理頁面。",
+  failed: "這次沒有整理完成。",
+  empty: "這件判決沒有找到可以標示的法院判斷。",
+  limited: "這支手機這一小時的整理次數已經用完，請稍後再試。已經整理過的判決仍然可以直接看。",
+  budget: "今天的整理額度已經用完，明天再來看看。已經整理過的判決仍然可以直接看。",
 };
 
 /** 引文太長時是「開頭〔略〕結尾」，畫面上改成刪節號 */
@@ -111,13 +126,32 @@ function ReasoningGroup({ group: g, active, onSelect }: {
   );
 }
 
-export function ReasoningCard({ reasoning, active, onSelect }: {
+export function ReasoningCard({ reasoning, active, onSelect, live = null, onRetry }: {
   reasoning: Reasoning | null | undefined;
   active: number | null;
   onSelect: (index: number) => void;
+  /** 當場標註的狀態（還沒有結果時才用得到） */
+  live?: LiveView | null;
+  onRetry?: () => void;
 }) {
   const groups = shownGroups(reasoning);
-  if (!reasoning || groups.length === 0) return null;
+  if (!reasoning || groups.length === 0) {
+    const message = live ? LIVE_MESSAGES[live] : undefined;
+    if (!message) return null;
+    return (
+      <Card id="reasoning-card" aria-labelledby="reasoning-title" aria-busy={live === "pending"}
+        className="scroll-mt-4 gap-3 px-[18px] sm:px-6.5 lg:order-last">
+        <h2 id="reasoning-title" className="text-xl font-bold">法院怎麼認定</h2>
+        <p role="status" aria-live="polite" className="text-hint text-muted-foreground">{message}</p>
+        {live === "failed" && onRetry && (
+          <button type="button" onClick={onRetry}
+            className="min-h-11 w-fit rounded-full border-2 border-primary bg-card px-4 text-hint font-bold text-primary hover:bg-accent">
+            再試一次
+          </button>
+        )}
+      </Card>
+    );
+  }
   return (
     <>
     {/* 寬螢幕（左右兩欄）：卡片黏在畫面上，捲全文時一直看得到；太長時卡片自己捲動。
