@@ -14,6 +14,12 @@ party_roles)，row 和 --src 的 cases.row 相同。--src 的 cases 表與 index
   - 身分證字號、電話、電子郵件、地址等用 mask() 的規則
 不用稱謂、姓氏表或人名辨識猜第三人：以前的規則把「被害人施用海洛因」的「施用海」當成名字，整篇都換掉。
 沒有欄位的被害人、證人、告訴人會留著（法院公開時已經遮過的「林○○」「A女」維持原樣）；公訴人、法官、書記官不遮。
+
+加 --ner（retrieval.ner_criminal 的 CKIP 人名辨識結果，以 jid 對應）時，另外把辨識到、不是當事人的人名換成【關係人】
+（多人時編號），輸出到 retrieval_criminal_v2_ckip。owner 的原則是「寧可少遮也不要誤遮」，篩得比民事保守：
+先過民事的 masking.usable_person_names，再只留 3–4 個字、第一個字是姓、不含毒品或法律用語、
+而且在全部判決裡出現不超過 MAX_DF 件的名字（一般詞會出現在很多件，第三人的名字很少重複）。
+兩個字的辨識結果一律不遮。仍然不用稱謂或姓氏表從內文猜名字。
 """
 import argparse
 import json
@@ -26,10 +32,19 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 import config
-from retrieval.masking import _role_tags, mask
+from retrieval.masking import _COMPOUND_SURNAMES, _YI_SURNAMES, _role_tags, by_appearance, mask, usable_person_names
+from retrieval.ner_criminal import read_names
 
 NAME = "retrieval_criminal_v2"
+NAME_CKIP = "retrieval_criminal_v2_ckip"
 SOURCE_NAME = "retrieval_criminal_v1"
+# 人名辨識的名字在全部判決（原文）裡出現超過這麼多件就不遮：一般詞、藥名會出現在很多件
+MAX_DF = 20
+# 這些字出現在辨識結果裡就不是人名（藥名、罪名、程序用語、機關）
+_NOT_THIRD_PARTY = re.compile(
+    r"毒品|海洛|安非|非他|甲基|愷他|凱他|他命|大麻|嗎啡|古柯|搖頭|施用|施打|販賣|轉讓|持有|吸食|注射|"
+    r"被告|法院|法官|檢察|判決|裁定|徒刑|罰金|拘役|緩刑|刑法|條例|公司|分局|派出所|警察|員警|證人|被害|告訴|"
+    r"簡易|審判|程序|陳述|供述|筆錄|鑑定|自白|犯罪|共犯|累犯|竊盜|詐欺|洗錢|傷害|酒駕|駕駛|車輛|機車")
 
 # 當事人欄位：多人以「；」「、」等分隔；「王 韡」這種字中間有空白的名字不能在空白處切開
 _SPLIT = re.compile(r"[；;、,，]+")
@@ -81,12 +96,14 @@ def party_lists(row: Dict) -> Dict[str, List[str]]:
     return out
 
 
-def mask_by_parties(text: str, parties: Dict[str, List[str]]) -> str:
-    """只把當事人欄位裡的名字換成角色標籤，其餘個資用 mask() 的規則。名字中間可以有換行或空白。"""
+def mask_by_parties(text: str, parties: Dict[str, List[str]], others: Iterable[str] = ()) -> str:
+    """當事人欄位裡的名字換成角色標籤；others（人名辨識找到的第三人，依出現順序）換成【關係人】。
+    其餘個資用 mask() 的規則。名字中間可以有換行或空白。"""
     text = text or ""
     tags = {}
-    for role in ("被告", "自訴人", "代理人"):
-        for name, tag in _role_tags(parties.get(role, []), role).items():
+    for names, role in ((parties.get("被告", []), "被告"), (parties.get("自訴人", []), "自訴人"),
+                        (parties.get("代理人", []), "代理人"), (list(others), "關係人")):
+        for name, tag in _role_tags(names, role).items():
             tags.setdefault(name, tag)
     if tags:
         names = sorted(tags, key=len, reverse=True)       # 長的先比對：「王小明」不會先被「王小」吃掉
@@ -106,22 +123,66 @@ def _copy_cases(src: Path, out: Path) -> int:
         return len(rows)
 
 
-def build(raw: Path, src: Path, out: Path) -> Dict:
+def candidate_names(names: Iterable[str]) -> List[str]:
+    """人名辨識的結果裡，保守地可以當第三人名字的（還沒看出現件數）。
+    民事的 usable_person_names 不給 rare_two_char、common_words：兩個字的、名字中間有「伊」的都不收。"""
+    return [n for n in usable_person_names(names, set(), None)
+            if 3 <= len(n) <= 4 and (n[0] in _YI_SURNAMES or n[:2] in _COMPOUND_SURNAMES)
+            and not _NOT_THIRD_PARTY.search(n)]
+
+
+def name_document_frequency(names: Iterable[str], texts: Iterable[str]) -> Dict[str, int]:
+    """每個名字出現在幾件判決（去掉換行後比對）。"""
+    names = set(names)
+    lengths = sorted({len(n) for n in names})
+    df = dict.fromkeys(names, 0)
+    for t in texts:
+        t = re.sub(r"\s", "", t or "")
+        for n in {t[i:i + k] for k in lengths for i in range(len(t) - k + 1)} & names:
+            df[n] += 1
+    return df
+
+
+def third_parties(names: Iterable[str], text: str, parties: Dict[str, List[str]],
+                  allowed: Optional[set] = None) -> List[str]:
+    """人名辨識的結果 → 要換成【關係人】的名字（依在全文出現的順序）。
+    當事人、當事人名字的一部分不算；allowed（出現件數不超過 MAX_DF 的名字）給了時只留裡面的。"""
+    party = [n for ns in parties.values() for n in ns]
+    kept = [n for n in candidate_names(names)
+            if (allowed is None or n in allowed) and not any(n in p or p in n for p in party)]
+    return by_appearance(kept, text, party)
+
+
+def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None) -> Dict:
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} 已經有檔案，不覆蓋；換一個 --out 或先移走")
     out.mkdir(parents=True, exist_ok=True)
     db = out / "cases.sqlite"
     n_cases = _copy_cases(src / "cases.sqlite", db)
+    found, allowed, n_others = {}, None, 0
+    if ner is not None:
+        found = read_names(ner)
+        with closing(sqlite3.connect(f"file:{raw}?mode=ro", uri=True)) as r:
+            missing = sum(1 for (j,) in r.execute("SELECT jid FROM full_text_raw") if j not in found)
+            if missing:
+                raise SystemExit(f"{ner} 少了 {missing:,} 件的人名辨識結果，先用 retrieval.ner_criminal 補跑")
+            # 名字要看在全部判決裡出現幾件：一般詞、藥名會出現在很多件
+            cands = {n for v in found.values() for n in candidate_names(v)}
+            df = name_document_frequency(cands, (t for (t,) in r.execute("SELECT text FROM full_text_raw")))
+            allowed = {n for n, k in df.items() if k <= MAX_DF}
     with closing(sqlite3.connect(f"file:{raw}?mode=ro", uri=True)) as r, closing(sqlite3.connect(db)) as o:
         r.row_factory = sqlite3.Row
         rows = {row for (row,) in o.execute("SELECT row FROM cases")}
         o.execute("CREATE TABLE full_text (row INTEGER PRIMARY KEY, text TEXT)")
         batch, n = [], 0
-        for row in r.execute("SELECT row, text, criminals, defendant, defendant_agent, plaintiff_agent, party_roles "
+        for row in r.execute("SELECT row, jid, text, criminals, defendant, defendant_agent, plaintiff_agent, party_roles "
                              "FROM full_text_raw ORDER BY row"):
             if row["row"] not in rows:
                 continue
-            batch.append((row["row"], mask_by_parties(row["text"], party_lists(dict(row)))))
+            parties = party_lists(dict(row))
+            others = third_parties(found[row["jid"]], row["text"], parties, allowed) if ner is not None else []
+            n_others += bool(others)
+            batch.append((row["row"], mask_by_parties(row["text"], parties, others)))
             n += 1
             if len(batch) >= 2000:
                 o.executemany("INSERT INTO full_text VALUES (?, ?)", batch)
@@ -130,30 +191,40 @@ def build(raw: Path, src: Path, out: Path) -> Dict:
         o.commit()
     shutil.copy2(src / "index.joblib", out / "index.joblib")
     meta = json.loads((src / "meta.json").read_text(encoding="utf-8"))
-    meta.update({"name": NAME, "full_text_built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "full_text": {"n_cases": n, "source": f"未遮名原文包（{raw.name}），cases 與 index 沿用 {SOURCE_NAME}",
-                               "masking": "只用當事人欄位：被告（criminals、defendant）→【被告】、自訴人→【自訴人】、"
-                                          "辯護人與代理人→【代理人】；不猜第三人"}})
+    name = NAME_CKIP if ner is not None else NAME
+    masking = ("當事人欄位：被告（criminals、defendant）→【被告】、自訴人→【自訴人】、辯護人與代理人→【代理人】；"
+               + (f"CKIP 人名辨識（{ner.name}）找到的其他人名→【關係人】（3–4 字、姓開頭、出現不超過 {MAX_DF} 件）"
+                  if ner is not None else "不猜第三人"))
+    meta.update({"name": name, "full_text_built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                 "full_text": {"n_cases": n, "n_cases_with_third_party": n_others,
+                               "source": f"未遮名原文包（{raw.name}），cases 與 index 沿用 {SOURCE_NAME}",
+                               "masking": masking}})
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "README.md").write_text(
-        f"# {NAME}：刑事相似判決檢索（全文只依當事人欄位遮名）\n\n"
+        f"# {name}：刑事相似判決檢索（全文{'依當事人欄位＋人名辨識' if ner is not None else '只依當事人欄位'}遮名）\n\n"
         f"- `cases` 表與 `index.joblib` 和 `{SOURCE_NAME}` 相同（{n_cases:,} 件）\n"
         f"- `full_text` 用未遮名原文包重建（{n:,} 件），程式 `python -m retrieval.criminal_fulltext`\n"
-        "- 遮名只用當事人欄位：被告→【被告】、自訴人→【自訴人】、辯護人與代理人→【代理人】，"
+        "- 當事人欄位：被告→【被告】、自訴人→【自訴人】、辯護人與代理人→【代理人】，"
         "多人時編號；身分證、電話、地址等照 mask() 的規則\n"
-        "- 不猜第三人（被害人、證人、告訴人沒有欄位，會留著；法院公開時已經遮過的維持原樣）\n"
+        + ("- 第三人：CKIP 人名辨識找到、不是當事人的名字換成【關係人】（先過民事 usable_person_names，"
+           f"再只留 3–4 字、姓開頭、不含毒品法律用語、在全部判決出現不超過 {MAX_DF} 件的），"
+           f"{n_others:,} 件有；人名辨識漏掉的仍會留著\n" if ner is not None else
+           "- 不猜第三人（被害人、證人、告訴人沒有欄位，會留著；法院公開時已經遮過的維持原樣）\n") +
         "- 內含判決內容，repo 一定要維持私人\n", encoding="utf-8")
-    return {"cases": n_cases, "full_text": n, "out": str(out)}
+    return {"cases": n_cases, "full_text": n, "with_third_party": n_others, "out": str(out)}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--raw", type=Path, required=True, help="未遮名原文包（表 full_text_raw）")
     ap.add_argument("--src", type=Path, default=None, help=f"沿用 cases 與 index 的資料夾（預設 artifacts/{SOURCE_NAME}）")
-    ap.add_argument("--out", type=Path, default=None, help=f"輸出資料夾（預設 artifacts/{NAME}，不能已有檔案）")
+    ap.add_argument("--out", type=Path, default=None,
+                    help=f"輸出資料夾（預設 artifacts/{NAME}，有 --ner 時 {NAME_CKIP}；不能已有檔案）")
+    ap.add_argument("--ner", type=Path, default=None, help="retrieval.ner_criminal 的輸出（.jsonl）；給了才遮第三人")
     a = ap.parse_args()
     base = Path(config.ARTIFACTS_DIR)
-    print(build(a.raw, a.src or base / SOURCE_NAME, a.out or base / NAME))
+    out = a.out or base / (NAME_CKIP if a.ner else NAME)
+    print(build(a.raw, a.src or base / SOURCE_NAME, out, a.ner))
 
 
 if __name__ == "__main__":

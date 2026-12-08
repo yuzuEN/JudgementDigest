@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from retrieval import criminal as retrieval_criminal
-from retrieval.criminal_fulltext import build, mask_by_parties, party_lists
+from retrieval.criminal_fulltext import build, mask_by_parties, name_document_frequency, party_lists, third_parties
 
 
 def raw_row(**kw):
@@ -60,6 +60,26 @@ class TestMaskByParties(unittest.TestCase):
         self.assertIn("【被告】", out)
 
 
+class TestThirdParties(unittest.TestCase):
+    def test_ner_names_except_parties_and_common_words(self):
+        text = "被告王大明施用海洛因，被害人陳小華、證人林美玉到庭，王大明之辯護人李律君。"
+        parties = {"被告": ["王大明"], "自訴人": [], "代理人": ["李律君"]}
+        # 人名辨識的結果裡有當事人、當事人名字的一部分、開頭是常見詞的「施用海」、兩個字的一般詞
+        names = ["王大明", "王大", "李律君", "陳小華", "林美玉", "施用海", "周遭", "林小", "甲基安", "海洛因", "江湖味"]
+        # 「江湖味」字面上像名字（江是姓），要靠出現件數擋：allowed 只放出現件數少的名字
+        got = third_parties(names, text, parties, allowed={"陳小華", "林美玉"})
+        self.assertEqual(got, ["陳小華", "林美玉"])
+        self.assertIn("江湖味", third_parties(names, text, parties))
+        out = mask_by_parties(text, parties, got)
+        self.assertEqual(out, "被告【被告】施用海洛因，被害人【關係人1】、證人【關係人2】到庭，【被告】之辯護人【代理人】。")
+
+
+class TestDocumentFrequency(unittest.TestCase):
+    def test_counts_documents_across_line_breaks(self):
+        df = name_document_frequency({"陳小華", "林美玉"}, ["陳小\n華到庭，陳小華", "林美玉", "無關"])
+        self.assertEqual(df, {"陳小華": 1, "林美玉": 1})
+
+
 class TestBuild(unittest.TestCase):
     def test_build_copies_cases_and_index_and_masks_full_text(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,6 +114,25 @@ class TestBuild(unittest.TestCase):
             self.assertEqual(json.loads((out / "meta.json").read_text(encoding="utf-8"))["name"], "retrieval_criminal_v2")
             with self.assertRaises(SystemExit):        # 不覆蓋已有的資料夾
                 build(raw, src, out)
+            # 加人名辨識：辨識到、不是當事人的名字換成【關係人】；少了某件的辨識結果時不建
+            ner = root / "ner.jsonl"
+            ner.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in [
+                {"jid": "A", "row": 0, "names": ["王大明", "李小龍"]}, {"jid": "B", "row": 1, "names": []}]),
+                encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                build(raw, src, root / "v2_ckip_missing", ner)
+            with open(ner, "a", encoding="utf-8") as f:
+                f.write("\n" + json.dumps({"jid": "C", "row": 9, "names": []}))
+            with closing(sqlite3.connect(raw)) as con:
+                con.execute("UPDATE full_text_raw SET text = text || '證人李小龍到庭。' WHERE row = 0")
+                con.commit()
+            got = build(raw, src, root / "v2_ckip", ner)
+            self.assertEqual(got["with_third_party"], 1)
+            with closing(sqlite3.connect(root / "v2_ckip" / "cases.sqlite")) as con:
+                text = con.execute("SELECT text FROM full_text WHERE row = 0").fetchone()[0]
+            self.assertEqual(text, "【被告】前因施用毒品案件，少年施用海洛因。證人【關係人】到庭。")
+            meta = json.loads((root / "v2_ckip" / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["name"], "retrieval_criminal_v2_ckip")
 
 
 class TestServingDir(unittest.TestCase):
