@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 from urllib.parse import parse_qs, urlparse
 
-from retrieval.criminal import ROLES, _OWNER_NAME_RE, masked
-from retrieval.masking import _NAME, _NOT_NAME, mask, party_names, third_party_names
+from retrieval.criminal import masked
+from retrieval.masking import mask, party_names
 
 LABELER = "criminal-rule-v1"
 FUNCTIONS = {"info": "案件資訊", "verdict": "主文", "facts": "犯罪事實", "evidence": "證據", "court": "論罪科刑",
@@ -53,12 +53,6 @@ _NUM = r"^(?:[一二三四五六七八九十]{1,3}、|[壹貳參叁肆伍陸柒�
 _LAWS_PARA_RE = re.compile(_NUM + r"(?:據上論[斷結]|應適用之法條|本案論罪科刑法條)")
 # 「依刑事訴訟法第449條…逕以簡易判決處刑如主文」是判決的法條依據；理由中途引用的「依刑事訴訟法第159條」不是
 _LAWS_BY_CPC_RE = re.compile(_NUM + r"依刑事訴訟法第.{0,300}?(?:如主文|提起公訴|判決如下)")
-# 列舉的人名：「證人Ａ女、劉怡伶、邵○霈、黃新明」只有第一個前面有稱謂，後面的也要遮
-_GUIDE_ROLES = (*ROLES, "同案被告", "共同被告", "共犯", "人員", "董事長", "會長", "幹部", "法官", "檢察官", "書記官", "辯護人", "律師")
-_GUIDE_ROLE_RE = re.compile(r"(?:" + "|".join(_GUIDE_ROLES) + r")(?:即|為)?" + _NOT_NAME + r"(" + _NAME + r")")
-_LIST_START_RE = re.compile(r"(?:" + "|".join(_GUIDE_ROLES) + r")(?:即|為)?|(?=【(?:被告|關係人|姓名)】)")
-_LIST_ITEM_RE = re.compile(_NOT_NAME + r"(" + _NAME + r"|[Ａ-ＺA-Z][女男]|[一-鿿]○[○一-鿿]?|【(?:被告|關係人|姓名)】[一-鿿]?)(?=[、及與和於之等，。（）()]|$)")
-_LIST_NOTE_RE = re.compile(r"[（(][^（）()]*[）)]")
 _OTHER_PARA_RE = re.compile(_NUM + r"(?:如不服本|本案經|本件經|此致|中華民國\d)")
 _FACTS_PARA_RE = re.compile(r"^.{0,20}犯罪事實.{0,30}(?:引用|如附件|如下)|" + _NUM + r"(?:本件)?(?:犯罪)?事實(?:概要)?[：:]")
 _COURT_HEAD_RE = re.compile(r"論罪|科刑|量刑|審酌|量處|核被告|係犯|沒收|追徵|緩刑|新舊法|累犯|減輕|競合|罪數|免刑|無罪|不受理|"
@@ -263,43 +257,17 @@ def _classify(text: str, kind: str) -> str:
     return "evidence" if _EVIDENCE_RE.search(text[:120]) else "court"
 
 
-def listed_names(text: str) -> set:
-    """稱謂後面用「、」「及」列舉的名字；已遮過的（邵○霈、Ａ女）跳過但繼續往下找。"""
-    found = set()
-    for start in _LIST_START_RE.finditer(text):
-        pos = start.end()
-        while (item := _LIST_ITEM_RE.match(text, pos)):
-            name = item.group(1)
-            if "○" not in name and "【" not in name and not re.fullmatch(r"[Ａ-ＺA-Z][女男]", name):
-                found.add(name)
-            pos = item.end()
-            # 卷頁或另案處分的括註不會結束人名清單。
-            if note := _LIST_NOTE_RE.match(text, pos):
-                pos = note.end()
-            if pos < len(text) and text[pos] in "、及與和":
-                pos += 1
-            else:
-                break
-    return found
-
-
 def masker(blocks: List[Dict], defendants: Iterable[str]) -> Callable[[str], str]:
-    """被告換成「被告」；有稱謂及列舉的人名換成【關係人】，全文每一處都換。
-    判決原文每行固定字數換行，名字可能被換行切開（陳小\n華），比對時允許名字中間有換行。
-    沒有稱謂的人名（「被告與王大明互毆」）找不到，這是規則的限制。"""
-    names = {n for n in defendants if n and len(n) >= 2}
-    # 不把不同區塊的末尾與開頭拼成姓名；區塊內則接回固定寬度換行。
-    joined = "\n".join("".join(b["lines"]) for b in blocks)
-    names.update(re.findall(r"被告" + _NOT_NAME + r"(" + _NAME + r")", joined))
-    others = (set(_GUIDE_ROLE_RE.findall(joined)) | set(_OWNER_NAME_RE.findall(joined)) | listed_names(joined)
-              | set(third_party_names(joined))) - names
-    replace = [(n, "被告") for n in names] + [(n, "【關係人】") for n in others]
-    replace.sort(key=lambda x: len(x[0]), reverse=True)
-    patterns = [(re.compile("\n?".join(map(re.escape, n))), r) for n, r in replace]
+    """只遮呼叫端給的被告姓名（當事人欄位）→「被告」，其餘個資用 mask() 的規則。
+    不再從內文猜名字（「被告＋姓氏字」、稱謂後的名字）：以前把「施用海」「周遭」這類詞當成名字，整篇都換掉。
+    刑事檢索的 full_text 在建資料時已經依當事人欄位遮好（retrieval.criminal_fulltext），讀的時候不用給 defendants。
+    判決原文每行固定字數換行，名字可能被換行切開（陳小\n華），比對時允許名字中間有換行。"""
+    names = sorted({n for n in defendants if n and len(n) >= 2}, key=len, reverse=True)
+    patterns = [re.compile("\n?".join(map(re.escape, n))) for n in names]
 
     def apply(text: str) -> str:
-        for pattern, repl in patterns:
-            text = pattern.sub(repl, text)
+        for pattern in patterns:
+            text = pattern.sub("被告", text)
         return re.sub(r"被告(?:被告)+", "被告", mask(text)[0])
     return apply
 

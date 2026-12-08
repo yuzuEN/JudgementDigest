@@ -94,9 +94,7 @@ class TestSegment(unittest.TestCase):
         headings = {"主文", "事實及理由", "犯罪事實", "證據並所犯法條"}
         source = "".join(line for raw in FULL_TEXT.splitlines()
                          if (line := re.sub(r"\s", "", clean(raw))) not in headings)
-        source = source.replace("王大明", "被告").replace("被告被告", "被告")
-        for name in ("陳小華", "林美玉", "黃志明"):
-            source = source.replace(name, "【關係人】")
+        # 沒給被告名單時不遮名（不從內文猜名字）
         self.assertEqual(stored_text(self.paras), source)
 
     def test_glossary_spaces_removed_and_inline_numbers_not_split(self):
@@ -300,46 +298,29 @@ class TestSentences(unittest.TestCase):
 
 
 class TestMasking(unittest.TestCase):
-    def test_defendant_role_names_and_listed_names(self):
+    def test_only_given_defendant_names_are_masked(self):
+        # 只遮當事人欄位的被告；被害人、證人沒有欄位，不猜（owner 接受的取捨）
         guide = judgment_guide({"full_text": FULL_TEXT, "judgment_date": "2020-05-29", "defendant": "王大明"})
         text = json.dumps(guide, ensure_ascii=False)
-        for name in ("王大明", "陳小華", "林美玉", "黃志明"):
-            self.assertNotIn(name, text)
-        self.assertIn("告訴人【關係人】", text)
-        self.assertIn("證人【關係人】、【關係人】", text)
+        self.assertNotIn("王大明", text)
+        for name in ("陳小華", "林美玉", "黃志明"):
+            self.assertIn(name, text)
+        self.assertNotIn("【關係人】", text)
         self.assertNotIn("被告被告", text)
         self.assertEqual(guide["source"], "judgment")
 
-    def test_simplified_trial_is_not_a_name(self):
-        # 「簡」是姓氏：「被告簡式審判程序」的「簡式審」不是被告的名字
-        text = FULL_TEXT.replace("三、依刑事訴訟法第449條第2項", "三、經告知被告簡式審判程序之旨，依刑事訴訟法第449條第2項")
-        out = json.dumps(segment(text), ensure_ascii=False)
-        self.assertIn("被告簡式審判程序", out)
-        self.assertNotIn("被告判程序", out)
+    def test_common_words_after_roles_are_not_names(self):
+        # 以前「被告＋姓氏字」「證人＋姓氏字」會把「施用海」「周遭」當成名字，整篇都換掉
+        lines = ["被告施用海洛因1次。", "證人施用毒品後到庭。", "被告施用第二級毒品甲基安非他命。",
+                 "被告周遭並無他人。", "被告嚴重違反義務。", "經告知被告簡式審判程序之旨。"]
+        text = "\n".join(p["text"] for p in segment("主 文\n被告犯施用第一級毒品罪。\n犯罪事實\n" + "\n".join(lines)))
+        for line in lines:
+            self.assertIn(line, text)
 
-    def test_full_text_masks_officers_lists_citations_and_repeated_names(self):
-        raw = """被 告 王大明
-主 文
-王大明處拘役十日。
-事實及理由
-一、會長周連福與董事長王永慶協商，更換會長為丁春樹。
-共犯丁春樹（見偵卷第52頁）、林清
-分（見偵卷第42頁）、徐名汯（另案處分）等人到場。
-【被告】、黃萬泰、林億誠、林樹等人駕車。
-證人【關係人】、周信宏、許董養於現場目睹。
-二、周連福、王永慶、丁春樹、林清分、徐名汯再次到場。
-三、刑法第185條規定損壞道路致生危險者，處五年以下有期徒刑。
-中華民國105年1月27日
-法 官 蔡鎮宇
-書記官 黃嫀文
-"""
-        text = "\n".join(p["text"] for p in segment(raw))
-        for name in ("王大明", "周連福", "王永慶", "丁春樹", "林清分", "徐名汯", "黃萬泰", "林億誠", "林樹", "周信宏", "許董養", "蔡鎮宇", "黃嫀文"):
-            self.assertNotIn(name, text)
-        self.assertNotIn("林清\n分", text)
-        self.assertIn("刑法第185條規定損壞道路致生危險者，處五年以下有期徒刑。", text)
-        self.assertIn("（見偵卷第52頁）", text)
-        self.assertIn("書記官【關係人】", text)
+    def test_defendant_name_split_by_line_wrap(self):
+        out = "".join(p["text"] for p in segment("犯罪事實\n陳小\n華於民國109年竊取財物。", ["陳小華"]))
+        self.assertNotIn("陳小", out)
+        self.assertIn("被告於民國109年", out)
 
 
 class TestBuild(unittest.TestCase):
