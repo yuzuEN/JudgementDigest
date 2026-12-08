@@ -16,7 +16,7 @@ v0.5 的驗證（沒有法律專業人員時的做法，見手冊第七節）：
 抽查只能估「精確度」（模型標出來的對不對），不能估「召回率」（模型漏標多少）。
 
 用法：
-    python -m annotation.spot_check export            # → artifacts/annotation_civil_v4/抽查表_v0.6.xlsx
+    python -m annotation.spot_check export            # → artifacts/annotation_civil_v7/抽查表_v0.9.xlsx
     python -m annotation.spot_check score             # 讀回填好的抽查表
 """
 import argparse
@@ -24,6 +24,7 @@ import collections
 import itertools
 import math
 import random
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -47,20 +48,33 @@ CHECK_LABELS_CRIMINAL = ("RULE", "SUB", "SENT", "EV", "PROC", "ADM", "EXP")
 PREFER_BATCH = {"RULE": "random", "SUB": "enriched:SUB", "CONCL": "random", "EV": "random", "PROC": "random",
                 "DAM": "enriched:DAM", "EXP": "enriched:EXP"}
 # v0.6：規則沒改的標籤只做回歸檢查（每類 10 個），確認沒有變差；其他照 --n 完整抽查
-REGRESSION = {"RULE": 10, "CONCL": 10}
+# v0.7：EV、EXP 規則有改、SUB 會接收原本多標的 EV → 抽滿；PROC 只補爭點效，和 RULE、CONCL、DAM 一樣做回歸
+# v0.8：同 v0.7（EV、EXP、SUB 抽滿）；DAM 的方向、PROC 的送達與引文在回歸頁一併檢查
+# v0.9：網站有顯示的 CONCL、DAM 改抽 17 個（全對時 95% 下界 0.816，才能說達標；10 個全對也只有 0.722）；
+#       RULE、PROC 網站不顯示，維持 10 個，只看有沒有變差
+REGRESSION = {"RULE": 10, "CONCL": 17, "DAM": 17, "PROC": 10}
+# v0.9：民事 PROC 的回歸頁幾乎都是假執行、訴訟費用的套語（v0.8：10 筆裡 9 筆），新規則（送達、訴之聲明、爭點效、逾時提出）驗證不到。
+# 引文符合 ROUTINE_PROC 的算例行；回歸頁先放最多 PROC_NONROUTINE 筆非例行的，其餘照原本的順序。
+ROUTINE_PROC = re.compile(r"假執行|擔保|訴訟費用|失所(?:依附|附麗|依據|依憑)")
+PROC_NONROUTINE = 3
 WIN = ("勝訴", "確認勝訴")
 LOSE = ("敗訴",)
 VERDICTS = ("符合", "不符合", "不確定")
 QUOTE_VERDICTS = ("正確", "錯誤")
 HEADERS = ["sample_id", "批次", "標籤", "傾向／方向", "引文", "完整範圍", "待標段落", "線索", "引文錨定（自動）",
-           "判決結果比對", "判定", "引文判定", "備註"]
+           "判決結果比對", "判定", "引文判定", "備註", "套語"]
+# v0.14c：「套語」欄讓抽查者標出幾乎逐字重複的固定寫法（販毒營利、人頭帳戶的預見可能性）。
+# 這類段落判「符合」沒錯，但在加抽批裡很多，會讓精確度看起來比較高；score 另外列出排除套語後的精確度。
+# 放在最後一欄，舊版（13 欄）的抽查表照樣讀得到。
+FORMULAIC = ("是",)
 COL = {h: i for i, h in enumerate(HEADERS)}
 # 刑事：已達標、規則沒改的只抽 10 個做回歸檢查；規則有改的抽滿。
 # v0.11c：PROC 抽滿，由 PROC_C4 加抽補上，驗證 C4（不受理 10/10）。
 # v0.12c：EV、EXP、SUB 規則有改；SENT 在 v0.11c 達標、規則沒改 → 回歸；PROC 抽滿，放得進 PROC_302（免訴）的加抽
 # v0.13c：EV（不另拆 EV）、SUB（結果套入要件）抽滿；PROC 抽滿，繼續累積免訴；EXP 不顯示、只做回歸；
 #         SENT、RULE、ADM 回歸（ADM 只補一句抽象見解的規則）
-REGRESSION_CRIMINAL = {"RULE": 10, "SENT": 10, "ADM": 10, "EXP": 10}
+# v0.14c：EV、SUB（主觀犯意 → EV）抽滿；EXP 補了兩個公式、加了套語欄 → 抽滿；PROC 抽滿（累積免訴）
+REGRESSION_CRIMINAL = {"RULE": 10, "SENT": 10, "ADM": 10}
 
 
 def pick_version(con: sqlite3.Connection, domain: str, wanted: str = None) -> tuple:
@@ -239,15 +253,31 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
          "針對特定被害人的情緒推理是 EV；市場行情是 UNC。"
          "v0.13c：同一段已標 SUB 或 SENT 時，只列事實來源、套入鑑定或身分文件結果、認定量刑因素（含§59、減免、自首段落）不另標 EV；"
          "在不同證據之間取捨、推出有爭議的事實（自首時是否已發覺）仍是 EV；只引用抽象見解、還沒套到本案證據不是 ADM。"
-         "EV、SUB、PROC 各抽 25 個（PROC 含免訴的加抽，可能抽不滿）；RULE、SENT、ADM、EXP 各 10 個（回歸檢查）。")
-        if criminal else "RULE、CONCL 規則沒改，只抽 10 個做回歸檢查。",
+         "v0.14c：被告的故意、意圖、犯意從證據推出來 → EV，不另標 SUB（過失仍是 SUB）；"
+         "恐嚇的「足使人心生畏懼」、相當因果關係的「依通常經驗法則，在一般情形下足致」是法律公式 → SUB，不是 EXP。"
+         "EV、SUB、EXP、PROC 各抽 25 個（PROC 含免訴的加抽，可能抽不滿）；RULE、SENT、ADM 各 10 個（回歸檢查）。")
+        if criminal else
+        ("v0.7：列舉證據（有⋯⋯可參／可證／附卷可查）之後直接涵攝，沒有評價證據 → 只標 SUB 或 CONCL，不是 EV；"
+         "「足認」「足證」後面接的是法律要件 → SUB。只隱含常理的證詞評價（所述對己不利）→ EV，不是 EXP；"
+         "常理接法律評價（約定是否允當）→ 不是 EXP。爭點效 → PROC。CL 包含大法官解釋、憲法法庭判決。"
+         "v0.8：證據或計算推出法律要件（違約、無資力）→ SUB；採信一方抗辯 → EV。判斷送達合不合法 → PROC；訴之聲明不是 PROC。"
+         "出現「逾此部分之請求」→ DAM 方向是酌減（回歸頁請一併看方向）。"
+         "EXP 照民事自己的規則判：只有標記詞（衡情、與常情有違）拿來推論事實仍算 EXP；"
+         "常情後面接的是法律評價或法律主張（允當、由誰負擔、是否瑕疵）不算；講制度不算；不要套用刑事 C8。"
+         "v0.9：常情的結論是法律要件或法律評價（貶損、過失、得以避免、顯失公平、合理）→ 不是 EXP；"
+         "解釋契約、探求真意時用的常情 → 不是 EXP（解釋契約是 SUB）。列舉證據後接確認利益 → PROC；比對法規標準 → SUB、比對市場行情 → EV；"
+         "評價證言可信度的 basis 是明示評價。引文必須是法院自己完成判斷的句子（不是判例原文、當事人主張、套語、列舉證據）。"
+         "轉述不起訴處分 → NONE。"
+         "SUB、EV、EXP 各抽 25 個；CONCL、DAM 各 17 個；RULE、PROC 各 10 個（回歸；PROC 先放至多 3 筆非假執行、非訴訟費用的段落）。"),
+        "「套語」欄：幾乎逐字重複的固定寫法（例如販毒「衡情設若無利可圖」、人頭帳戶「一般人依其社會生活經驗⋯⋯當有所預見」），"
+        "請選「是」；判定照常填。score 會另外列出排除套語後的精確度。",
         "EV 的「傾向／方向」後面括號是 basis（明示評價／依證據推論）。",
         "只判斷「標出來的對不對」，不用找漏標的。",
     ], start=1):
         ws.cell(i, 1, line).font = Font(bold=(i == 1), size=14 if i == 1 else 11)
     ws.column_dimensions["A"].width = 120
 
-    widths = [10, 16, 8, 16, 36, 60, 80, 8, 12, 12, 10, 10, 30]
+    widths = [10, 16, 8, 16, 36, 60, 80, 8, 12, 12, 10, 10, 30, 8]
     fill = PatternFill("solid", fgColor="FFDDDDDD")
     for label in labels:
         ws = wb.create_sheet(label)
@@ -262,7 +292,11 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
         rest = [s for s in cand if paras[s][0] != prefer]
         rng.shuffle(pref)
         rng.shuffle(rest)
-        chosen = (pref + rest)[:regression.get(label, n_per_label)]
+        order = pref + rest
+        if label == "PROC" and not criminal and label in regression:
+            unusual = [s for s in order if not ROUTINE_PROC.search(first_quote(runs[s], label)[1] or "")][:PROC_NONROUTINE]
+            order = unusual + [s for s in order if s not in unusual]
+        chosen = order[:regression.get(label, n_per_label)]
         for i, s in enumerate(sorted(chosen), start=2):
             batch, text = paras[s]
             pol, quote = first_quote(runs[s], label)
@@ -284,7 +318,7 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
             anchored = "" if anchored is None else ("是" if anchored else "否")
             span = resolve_quote(quote, text, label) if quote else None
             full = text[span[0]:span[1]] if span else f"（找不到：{why_not_found(quote, text, label)}）"
-            for j, v in enumerate([s, batch, label, pol, quote, full, text, hint, anchored, versus, None, None, None],
+            for j, v in enumerate([s, batch, label, pol, quote, full, text, hint, anchored, versus, None, None, None, None],
                                   start=1):
                 ws.cell(i, j, v).alignment = Alignment(wrap_text=True, vertical="top")
             ws.row_dimensions[i].height = 110
@@ -294,8 +328,12 @@ def export(db: Path, out: Path, n_per_label: int, seed: int, full: bool = False,
         dv.add(f"{cv}2:{cv}{last}")
         dq = DataValidation(type="list", formula1='"' + ",".join(QUOTE_VERDICTS) + '"', allow_blank=True)
         dq.add(f"{cq}2:{cq}{last}")
+        cf = get_column_letter(COL["套語"] + 1)
+        df = DataValidation(type="list", formula1='"' + ",".join(FORMULAIC) + '"', allow_blank=True)
+        df.add(f"{cf}2:{cf}{last}")
         ws.add_data_validation(dv)
         ws.add_data_validation(dq)
+        ws.add_data_validation(df)
         print(f"  抽查表 {label}：{len(chosen)} 段（模型標了 {len(cand)} 段）")
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -321,6 +359,21 @@ def score(sheet: Path) -> None:
             continue
         lo, hi = wilson(ok, n)
         print(head + f"精確度 {ok / n:.4f}　95% CI [{lo:.4f}, {hi:.4f}]")
+        # 套語欄（v0.14c 起；舊表沒有這一欄）：另外列出排除套語後的精確度，以及依批次分開的數字
+        formulaic = [r for r in rows if len(r) > COL["套語"] and r[COL["套語"]] in FORMULAIC]
+        if formulaic:
+            rest = [r[COL["判定"]] for r in rows if r not in formulaic]
+            ok2, n2 = sum(v == "符合" for v in rest), sum(v in ("符合", "不符合") for v in rest)
+            if n2:
+                lo2, hi2 = wilson(ok2, n2)
+                print(f"  {'':<5} 排除套語 {len(formulaic)} 筆：{ok2}/{n2} = {ok2 / n2:.4f}　95% CI [{lo2:.4f}, {hi2:.4f}]")
+        batches = sorted({r[COL["批次"]] for r in rows if r[COL["判定"]] in ("符合", "不符合")})
+        if len(batches) > 1:
+            parts = []
+            for b in batches:
+                vs = [r[COL["判定"]] for r in rows if r[COL["批次"]] == b]
+                parts.append(f"{b} {sum(v == '符合' for v in vs)}/{sum(v in ('符合', '不符合') for v in vs)}")
+            print(f"  {'':<5} 依批次：" + "、".join(parts))
 
     print("\n== 引文正確率（判定為符合者中，引文是完成該動作的那一句）==")
     for label, rows in quote_rows.items():

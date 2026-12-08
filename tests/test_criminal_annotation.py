@@ -264,7 +264,7 @@ class TestCriminalVersion(unittest.TestCase):
     """刑事有自己的版本號（p6.1c 起；目前見 prompts_v6.PROMPT_VERSION_CRIMINAL），民事 p6.0 的 prompt 不受影響。"""
 
     def test_versions_are_separate(self):
-        self.assertEqual((DOMAINS["civil"]["manual_version"], DOMAINS["civil"]["prompt_version"]), ("v0.6", "p6.0"))
+        self.assertEqual((DOMAINS["civil"]["manual_version"], DOMAINS["civil"]["prompt_version"]), ("v0.9", "p6.3"))
         self.assertEqual((DOMAINS["criminal"]["manual_version"], DOMAINS["criminal"]["prompt_version"]),
                          (CUR_MANUAL, CUR_PROMPT))
         for text in ("刑事補充", "撤回告訴", "過苛", "刑罰反應力薄弱"):
@@ -636,15 +636,211 @@ class TestV013c(unittest.TestCase):
         for text in ("不要另外拆出一筆 EV", "列管之手指虎", "RULE＋CL，不標 ADM", "布簾內之按摩床位"):
             self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
 
+    def test_regression_keeps_ev_full(self):
+        from annotation.spot_check import REGRESSION_CRIMINAL
+        for label in ("EV", "SUB", "PROC"):
+            self.assertNotIn(label, REGRESSION_CRIMINAL)                # v0.13c 起抽滿
+
+
+class TestV014c(unittest.TestCase):
+    """v0.14c：被告的故意、意圖是心理上的事實 → EV，不另標 SUB；檢查 SUB；EXP 補恐嚇、相當因果關係的公式；套語欄。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CRIMINAL
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【CL 判例援引】")]
+        self.exp = s[s.index("刑事補充"):s.index("【NONE 無論證】")]
+
+    def test_intent_is_ev(self):
+        for text in ("心理上的事實", "以意圖為自己不法所有之侵占離本人持有之物之犯意", "「堪認被告有過失」仍是 SUB",
+                     "逐筆檢查 SUB"):
+            self.assertIn(text, self.ev)
+
+    def test_exp_formulas(self):
+        for text in ("常人若處於告訴人之處境", "依通常經驗法則，在一般情形下", "該當恐嚇、具相當因果關係",
+                     "用來支持告訴人的證述）→ 仍是 EXP"):
+            self.assertIn(text, self.exp)
+
+    def test_civil_untouched(self):
+        for text in ("心理上的事實", "常人若處於告訴人之處境", "依通常經驗法則，在一般情形下"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CIVIL)
+
     def test_versions_and_sampling(self):
         from annotation.sample_criminal import OUT_NAME
         from annotation.spot_check import REGRESSION_CRIMINAL
-        self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.13c", "p6.7c"))
-        self.assertEqual(OUT_NAME, "annotation_criminal_v7")
-        self.assertEqual(REGRESSION_CRIMINAL, {"RULE": 10, "SENT": 10, "ADM": 10, "EXP": 10})
-        for label in ("EV", "SUB", "PROC"):
-            self.assertNotIn(label, REGRESSION_CRIMINAL)                # 規則有改或要累積免訴，抽滿
+        self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.14c", "p6.8c"))
+        self.assertEqual(OUT_NAME, "annotation_criminal_v8")
+        self.assertEqual(REGRESSION_CRIMINAL, {"RULE": 10, "SENT": 10, "ADM": 10})   # EXP 規則有改，抽滿
 
+    def test_formulaic_column(self):
+        """抽查表最後一欄「套語」；score 另外列出排除套語後的精確度與依批次的數字；舊表（沒有這一欄）照樣能讀。"""
+        import io
+        from contextlib import redirect_stdout
+        from openpyxl import Workbook
+        from annotation.spot_check import COL, HEADERS, score
+        self.assertEqual(HEADERS[-1], "套語")
+        self.assertEqual(COL["備註"], 12)                                  # 前面的欄位沒有移動
+        with tempfile.TemporaryDirectory() as tmp:
+            sheet = Path(tmp) / "s.xlsx"
+            wb = Workbook()
+            ws = wb.create_sheet("EXP")
+            ws.append(HEADERS)
+            for i, (batch, verdict, f) in enumerate([("criminal-random", "符合", None), ("criminal-random", "不符合", None),
+                                                    ("criminal-cue:EXP", "符合", "是"), ("criminal-cue:EXP", "符合", "是"),
+                                                    ("criminal-cue:EXP", "不符合", None)]):
+                row = [9001 + i, batch, "EXP"] + [None] * (len(HEADERS) - 3)
+                row[COL["判定"]], row[COL["套語"]] = verdict, f
+                ws.append(row)
+            old = wb.create_sheet("EV")                                    # 舊版 13 欄的表
+            old.append(HEADERS[:-1])
+            old.append([9100, "criminal-random", "EV"] + [None] * 7 + ["符合", "正確", None])
+            wb.save(sheet)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                score(sheet)
+            text = out.getvalue()
+            self.assertIn("符合 3／不符合 2", text)
+            self.assertIn("排除套語 2 筆：1/3", text)
+            self.assertIn("criminal-cue:EXP 2/3、criminal-random 1/2", text)
+            self.assertIn("EV    符合 1／不符合 0", text)
+
+
+class TestCivilV07(unittest.TestCase):
+    """民事 v0.7（p6.1）：列舉證據後直接涵攝不另標 EV；C3；常理接法律評價不是 EXP；爭點效 → PROC；CL 納入釋字、憲判。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CIVIL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【DAM 給付額酌定】")]
+
+    def test_listing_then_subsumption_is_not_ev(self):
+        for text in ("只標 SUB（或 CONCL），不另標 EV", "家事事件公告查詢結果（卷第63頁）", "足證⋯⋯均為⋯⋯損害之共同原因",
+                     "逐筆檢查 EV", "「足認」後面接的是事實"):
+            self.assertIn(text, self.ev)
+
+    def test_exp_proc_cl(self):
+        exp = self.s[self.s.index("民事補充"):self.s.index("【EQUITY 法律原則】")]
+        self.assertIn("所述均係對己顯然不利之內容", exp)
+        self.assertIn("應稱允當」）", exp)                                 # v0.8 改寫成清單，規則仍在
+        proc = self.s[self.s.index("【PROC 程序處理】"):self.s.index("【BOP 舉證責任】")]
+        self.assertIn("有爭點效之適用", proc)
+        cl = self.s[self.s.index("【CL 判例援引】"):self.s.index("【UNC 不爭執事項】")]
+        self.assertIn("大法官解釋", cl)
+
+    def test_shared_parts_unchanged(self):
+        """共用的段落沒有改：刑事 prompt 裡沒有民事的新字句；共用的 EV 定義、RULE／SUB 仍在兩邊。"""
+        for text in ("家事事件公告查詢結果（卷第63頁）", "有爭點效之適用", "所述均係對己顯然不利之內容"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CRIMINAL)
+        for part in (prompts_v6._EV_BODY, prompts_v6._RULE_SUB, prompts_v6._EXP):
+            self.assertIn(part, prompts_v6.SYSTEM_CIVIL)
+            self.assertIn(part, prompts_v6.SYSTEM_CRIMINAL)
+
+    def test_regression(self):
+        from annotation.spot_check import REGRESSION
+        for label in ("SUB", "EV", "EXP"):
+            self.assertNotIn(label, REGRESSION)                          # v0.7 起規則有改的抽滿
+
+    def test_guide_export_keeps_p60(self):
+        """網站現有的 annotation_guide_v1 是 p6.0：民事改成 p6.1 後，沒指定版本也照樣匯出 p6.0，手冊版本從資料讀。"""
+        from annotation import guide_batch
+        from annotation.sample import SCHEMA as CIVIL_SCHEMA
+        with tempfile.TemporaryDirectory() as tmp:
+            db, out = Path(tmp) / "a.sqlite", Path(tmp) / "guide.sqlite"
+            text = "原告提出診斷證明書為證，在卷可稽，堪信為真實。"
+            with closing(sqlite3.connect(db)) as con:
+                con.executescript(CIVIL_SCHEMA)
+                con.execute("INSERT INTO paragraphs (sample_id, case_id, para_idx, n_paras, position, batch, para_text, "
+                            "unit_start, unit_end, split_how) VALUES (1, 7, 0, 1, 'body', 'guide', ?, 0, ?, 'structure')",
+                            (text, len(text)))
+                for run in (1, 2, 3):
+                    con.execute(INSERT, (1, "m", run, "EV", "有利原告", "在卷可稽，堪信為真實", "high", 1, "明示評價",
+                                         "v0.6", "p6.0", "{}", "t"))
+                con.commit()
+            r = guide_batch.export(db, out)
+            self.assertEqual((r["prompt_version"], r["items"]), ("p6.0", 1))
+            with closing(sqlite3.connect(out)) as g:
+                meta = dict(g.execute("SELECT key, value FROM meta"))
+            self.assertEqual((meta["prompt_version"], meta["manual_version"]), ("p6.0", "v0.6"))
+
+
+
+class TestCivilV08(unittest.TestCase):
+    """民事 v0.8（p6.2）：結果推出法律要件 → SUB；採信抗辯 → EV；送達合法性 → PROC；訴之聲明不是 PROC；
+    逾此部分 → 酌減；EXP 維持民事的功能定義（標記詞算），常情接法律評價、講制度不算。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CIVIL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【DAM 給付額酌定】")]
+        self.dam = s[s.index("【DAM 給付額酌定】"):s.index("【CL 判例援引】")]
+        self.proc = s[s.index("【PROC 程序處理】"):s.index("【BOP 舉證責任】")]
+        self.exp = s[s.index("民事補充"):s.index("【EQUITY 法律原則】")]
+
+    def test_ev_sub(self):
+        for text in ("可證被告違約不履行本件買賣契約之事實", "並未陷於無資力或資力不足之情形", "則強制執行程序即已終結",
+                     "係原告贈與被告等語，應堪採信」）→ EV，不是 SUB"):
+            self.assertIn(text, self.ev)
+
+    def test_dam_proc(self):
+        self.assertIn("一定是酌減，不是全額准許", self.dam)
+        self.assertIn("而不生送達之效力", self.proc)
+        self.assertIn("PROC 的引文不能取自訴之聲明", self.proc)
+
+    def test_exp_keeps_civil_definition(self):
+        self.assertIn("只有標記詞也算", self.exp)
+        self.assertIn("民事不採刑事那種「只有標記詞不算」的規則", self.exp)
+        for text in ("尚合常情，益徵上開證人之證言", "亦應自行負擔上開管理費", "自屬瑕疵，且非無關重要", "偵查機關且須經偵查作為"):
+            self.assertIn(text, self.exp)
+        self.assertNotIn("法院要把一般經驗「明白寫成」判斷的前提，才標 EXP", self.exp)   # v0.7 容易誤讀的句子拿掉
+
+    def test_criminal_untouched(self):
+        for text in ("可證被告違約不履行", "一定是酌減", "民事不採刑事", "而不生送達之效力"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CRIMINAL)
+        self.assertEqual((prompts_v6.MANUAL_VERSION_CRIMINAL, prompts_v6.PROMPT_VERSION_CRIMINAL), ("v0.14c", "p6.8c"))
+
+    def test_previous_rounds_excluded(self):
+        from annotation.sample import PREV_NAMES
+        self.assertIn("annotation_civil_v5", PREV_NAMES)                  # v0.7 用過的判決不再抽
+
+
+class TestCivilV09(unittest.TestCase):
+    """民事 v0.9（p6.3）：常情接法律評價用語不是 EXP、解釋契約的常情不是 EXP；確認利益 → PROC；法規標準 → SUB；
+    證言可信度 → 明示評價；引文必須是法院自己的判斷；轉述不起訴處分 → NONE；CONCL、DAM 回歸 17 筆；PROC 回歸先放非例行。"""
+
+    def setUp(self):
+        s = prompts_v6.SYSTEM_CIVIL
+        self.s = s
+        self.ev = s[s.index("【EV 證據評價】"):s.index("【DAM 給付額酌定】")]
+        self.exp = s[s.index("民事補充"):s.index("【EQUITY 法律原則】")]
+
+    def test_exp(self):
+        for text in ("貶損（社會評價）、過失、與有過失、得以避免、顯失公平", "是否足以貶損原告之社會上地位", "顯然得以避免其損害之發生",
+                     "該等增設內容亦非合理", "解釋契約、探求當事人真意時用的常情", "應不致僅簡略記載"):
+            self.assertIn(text, self.exp)
+
+    def test_ev_and_quotes(self):
+        for text in ("接著認定不具確認利益）→ 只標 PROC", "不符溫泉標準」→ SUB", "證言本身可不可信（偏頗、前後矛盾"):
+            self.assertIn(text, self.ev)
+        head = self.s[self.s.index("== 標籤（民事"):self.s.index("【RULE 規範陳述")]
+        for text in ("必須是「法院自己」完成那個動作的句子", "依民事訴訟法第78條，判決如主文", "由檢察官為不起訴處分"):
+            self.assertIn(text, head)
+
+    def test_criminal_untouched(self):
+        for text in ("必須是「法院自己」完成那個動作的句子", "不符溫泉標準", "解釋契約、探求當事人真意時用的常情"):
+            self.assertNotIn(text, prompts_v6.SYSTEM_CRIMINAL)
+        self.assertEqual(prompts_v6.PROMPT_VERSION_CRIMINAL, "p6.8c")
+
+    def test_versions_sampling_regression(self):
+        from annotation.sample import FIRST_ID, OUT_NAME, PREV_NAMES
+        from annotation.spot_check import PROC_NONROUTINE, REGRESSION, ROUTINE_PROC
+        self.assertEqual((prompts_v6.MANUAL_VERSION, prompts_v6.PROMPT_VERSION), ("v0.9", "p6.3"))
+        self.assertEqual((OUT_NAME, FIRST_ID), ("annotation_civil_v7", 7001))
+        self.assertIn("annotation_civil_v6", PREV_NAMES)
+        self.assertEqual(REGRESSION, {"RULE": 10, "CONCL": 17, "DAM": 17, "PROC": 10})
+        self.assertEqual(PROC_NONROUTINE, 3)
+        self.assertTrue(ROUTINE_PROC.search("其假執行之聲請因訴之駁回而失所依附"))
+        self.assertTrue(ROUTINE_PROC.search("本件訴訟費用額，依後附計算書確定"))
+        self.assertTrue(ROUTINE_PROC.search("因訴之駁回而失所依據，應併予駁回"))
+        self.assertFalse(ROUTINE_PROC.search("故114年2月19日之送達於法不合，而不生送達之效力"))
 
 if __name__ == "__main__":
     unittest.main()

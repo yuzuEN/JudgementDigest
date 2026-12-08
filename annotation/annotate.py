@@ -1,5 +1,5 @@
 """
-以 Claude API 標註 sample.py（民事，手冊 v0.6、prompt p6.0）或 sample_criminal.py（刑事，手冊 v0.13c、prompt p6.7c）
+以 Claude API 標註 sample.py（民事，手冊 v0.9、prompt p6.3）或 sample_criminal.py（刑事，手冊 v0.14c、prompt p6.8c）
 抽出的段落，寫入 annotations 表。
 刑民自動判斷：資料庫的 batch 全部以 criminal 開頭就用刑事的 prompt 與標籤，否則用民事；也可用 --domain 指定。
 
@@ -54,7 +54,7 @@ from annotation.prompts_v6 import (EV_BASIS, LABELS_CIVIL, LABELS_CRIMINAL, MANU
                                    SYSTEM_CIVIL, SYSTEM_CRIMINAL, USER_TEMPLATE)
 
 # 刑民各自的 prompt、標籤、polarity 清單與版本號；刑事只有 EV 有傾向，其他標籤都填 null。
-# 刑事的版本號獨立（p6.1c 起），改刑事 prompt 不影響民事 p6.0 的資料
+# 刑事的版本號獨立（p6.1c 起），刑事、民事的 prompt 各自改版、互不影響
 DOMAINS = {
     "civil": {"system": SYSTEM_CIVIL, "labels": LABELS_CIVIL, "polarity": POLARITY_CIVIL,
               "by_label": POLARITY_BY_LABEL_CIVIL, "manual_version": MANUAL_VERSION, "prompt_version": PROMPT_VERSION},

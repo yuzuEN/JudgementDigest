@@ -34,10 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # repo 根目錄
 
 import config  # noqa: E402
 from annotation.cues import quote_anchored  # noqa: E402
-from annotation.prompts_v6 import MANUAL_VERSION, PROMPT_VERSION  # noqa: E402
 from annotation.quotes import resolve_quote  # noqa: E402
 from annotation.sample import SCHEMA, split_case  # noqa: E402
-from annotation.spot_check import load_runs, majority  # noqa: E402
+from annotation.spot_check import load_runs, majority, pick_version  # noqa: E402
 
 GUIDE_DIR = "annotation_guide_v1"
 GUIDE_DB = "guide.sqlite"          # 後端讀的檔名（backend/reasoning.py）
@@ -101,9 +100,12 @@ def build(cases_db: Path, out_db: Path, case_ids: list) -> dict:
     return {"added": added, "units": len(rows), "skipped": sorted(have & set(case_ids)), "missing": missing}
 
 
-def export(db: Path, out: Path, prompt_version: str = PROMPT_VERSION) -> dict:
-    """標註結果 → guide.sqlite（後端讀）。回傳 {判決數, 項目數, 各標籤數}。"""
+def export(db: Path, out: Path, prompt_version: str = None) -> dict:
+    """標註結果 → guide.sqlite（後端讀）。回傳 {判決數, 項目數, 各標籤數}。
+    prompt_version 沒指定時：資料庫裡有目前的民事版本就用它，沒有就用最近一次標註的版本（v0.7 起：
+    民事改成 p6.1 後，網站現有的 annotation_guide_v1 仍是 p6.0，照樣匯得出來）。手冊版本從標註資料讀，不用程式裡的常數。"""
     with closing(sqlite3.connect(db)) as con:
+        manual_version, prompt_version = pick_version(con, "civil", prompt_version)
         units = {r[0]: r[1:] for r in con.execute(
             "SELECT sample_id, case_id, para_idx, unit_start, para_text FROM paragraphs")}
         runs = load_runs(con, prompt_version)
@@ -140,11 +142,12 @@ def export(db: Path, out: Path, prompt_version: str = PROMPT_VERSION) -> dict:
         g.executescript(GUIDE_SCHEMA)
         g.executemany('INSERT INTO reasoning (case_id, unit_idx, label, polarity, basis, quote, span_start, span_end) '
                       "VALUES (?,?,?,?,?,?,?,?)", items)
-        meta = {"manual_version": MANUAL_VERSION, "prompt_version": prompt_version, "runs": str(n_runs),
+        meta = {"manual_version": manual_version, "prompt_version": prompt_version, "runs": str(n_runs),
                 "source": str(db), "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         g.executemany("INSERT INTO meta VALUES (?, ?)", list(meta.items()))
         g.commit()
-    return {"cases": len({i[0] for i in items}), "items": len(items), "labels": per_label, "runs": n_runs}
+    return {"cases": len({i[0] for i in items}), "items": len(items), "labels": per_label, "runs": n_runs,
+            "prompt_version": prompt_version}
 
 
 def main():
@@ -159,6 +162,7 @@ def main():
     e = sub.add_parser("export", help="匯出 guide.sqlite 給後端")
     e.add_argument("--db", type=Path, default=base / "annotation.sqlite")
     e.add_argument("--out", type=Path, default=base / GUIDE_DB)
+    e.add_argument("--prompt-version", default=None, help="資料庫有好幾個版本時指定要匯出哪一個（例如 p6.0、p6.1）")
     args = ap.parse_args()
 
     if args.cmd == "build":
@@ -174,8 +178,8 @@ def main():
             print(f"找不到或沒有法院判斷段：{r['missing']}")
         print(f"下一步：python -m annotation.annotate --db \"{args.db}\" --run-no 1")
     else:
-        r = export(args.db, args.out)
-        print(f"匯出 {r['cases']} 件判決、{r['items']} 個項目（{r['runs']} 輪）→ {args.out}")
+        r = export(args.db, args.out, args.prompt_version)
+        print(f"匯出 {r['cases']} 件判決、{r['items']} 個項目（{r['runs']} 輪，prompt {r['prompt_version']}）→ {args.out}")
         print("各標籤：" + json.dumps(r["labels"], ensure_ascii=False))
 
 
