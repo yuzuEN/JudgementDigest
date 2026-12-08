@@ -46,6 +46,11 @@ class TestMaskByParties(unittest.TestCase):
                               "【被告】委任辯護人【代理人】。住處周遭並無他人，情節嚴重。")
         self.assertNotIn("【關係人】", out)
 
+    def test_third_party_cannot_cut_into_a_party_name(self):
+        # 人名辨識的「金歸林」比被告「林妙賢」先出現：被告要先換，第三人換不到
+        out = mask_by_parties("賭金歸林妙賢所有。", {"被告": ["林妙賢"]}, ["金歸林"])
+        self.assertEqual(out, "賭金歸【被告】所有。")
+
     def test_several_defendants_are_numbered(self):
         out = mask_by_parties("王大明與林小美共同竊盜，林小美把風。", {"被告": ["王大明", "林小美"]})
         self.assertEqual(out, "【被告1】與【被告2】共同竊盜，【被告2】把風。")
@@ -79,6 +84,14 @@ class TestCandidateNames(unittest.TestCase):
         from retrieval.criminal_fulltext import candidate_names
         got = candidate_names(["許王欽訴", "郭文忠達", "孫高宇慶", "歐陽志明", "黎氏映雪", "陳小華", "林小", "海洛因", "楊大哥"])
         self.assertEqual(sorted(got), sorted(["歐陽志明", "黎氏映雪", "陳小華"]))
+
+
+class TestAllowedNames(unittest.TestCase):
+    def test_frequent_names_and_common_word_prefixes_are_dropped(self):
+        from retrieval.criminal_fulltext import allowed_names
+        df = {"陳建宏": 3, "周遭如": 1, "陳國中": 2541, "陳建": 2150, "周遭": 1477, "陳國": 3000}
+        prefix_name_docs = {"陳建": 2075, "周遭": 2, "陳國": 2000}
+        self.assertEqual(allowed_names({"陳建宏", "周遭如", "陳國中"}, df, prefix_name_docs), {"陳建宏"})
 
 
 class TestDocumentFrequency(unittest.TestCase):

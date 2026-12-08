@@ -18,10 +18,12 @@ party_roles)，row 和 --src 的 cases.row 相同。--src 的 cases 表與 index
 加 --ner（retrieval.ner_criminal 的 CKIP 人名辨識結果，以 jid 對應）時，另外把辨識到、不是當事人的人名換成【關係人】
 （多人時編號），輸出到 retrieval_criminal_v2_ckip。owner 的原則是「寧可少遮也不要誤遮」，篩得比民事保守：
 先過民事的 masking.usable_person_names，再只留 3 個字、第一個字是姓（四個字的只收複姓與「黎氏映雪」這種越南名字）、不含毒品或法律用語、
-而且在全部判決裡出現不超過 MAX_DF 件的名字（一般詞會出現在很多件，第三人的名字很少重複）。
+而且在全部判決裡出現不超過 MAX_DF 件的名字（一般詞會出現在很多件，第三人的名字很少重複）；
+前兩個字是一般詞開頭的（「周遭如」：「周遭」常見、卻很少是人名的開頭）也不遮。
 兩個字的辨識結果一律不遮。仍然不用稱謂或姓氏表從內文猜名字。
 """
 import argparse
+import collections
 import json
 import re
 import shutil
@@ -40,6 +42,9 @@ NAME_CKIP = "retrieval_criminal_v2_ckip"
 SOURCE_NAME = "retrieval_criminal_v1"
 # 人名辨識的名字在全部判決（原文）裡出現超過這麼多件就不遮：一般詞、藥名會出現在很多件
 MAX_DF = 20
+# 名字的前兩個字在全部判決出現的件數，是「人名辨識找到以它開頭的名字」件數的這麼多倍以上，就是一般詞開頭：
+# 「周遭」1,477 件、辨識成名字只有 2 件（「併使周遭如附表」→「周遭如」）；真名的開頭「陳建」2,150／2,075 件
+COMMON_PREFIX_RATIO, COMMON_PREFIX_MIN_DF = 5, 20
 # 這些字出現在辨識結果裡就不是人名（藥名、罪名、程序用語、機關）
 _NOT_THIRD_PARTY = re.compile(
     r"毒品|海洛|安非|非他|甲基|愷他|凱他|他命|大麻|嗎啡|古柯|搖頭|施用|施打|販賣|轉讓|持有|吸食|注射|"
@@ -101,16 +106,26 @@ def mask_by_parties(text: str, parties: Dict[str, List[str]], others: Iterable[s
     """當事人欄位裡的名字換成角色標籤；others（人名辨識找到的第三人，依出現順序）換成【關係人】。
     其餘個資用 mask() 的規則。名字中間可以有換行或空白。"""
     text = text or ""
-    tags = {}
-    for names, role in ((parties.get("被告", []), "被告"), (parties.get("自訴人", []), "自訴人"),
-                        (parties.get("代理人", []), "代理人"), (list(others), "關係人")):
-        for name, tag in _role_tags(names, role).items():
-            tags.setdefault(name, tag)
-    if tags:
-        names = sorted(tags, key=len, reverse=True)       # 長的先比對：「王小明」不會先被「王小」吃掉
-        pattern = re.compile("|".join(_GAP.join(map(re.escape, n)) for n in names))
-        text = pattern.sub(lambda m: tags[re.sub(r"\s", "", m.group())], text)
+    party_tags = {}
+    for role in ("被告", "自訴人", "代理人"):
+        for name, tag in _role_tags(parties.get(role, []), role).items():
+            party_tags.setdefault(name, tag)
+    other_tags = {n: t for n, t in _role_tags(others, "關係人").items() if n not in party_tags}
+    # 先換當事人，換成私用區的記號，再換第三人：人名辨識的名字不能切進當事人的名字
+    # （「賭金歸林妙賢所有」：先換「金歸林」會留下「賭【關係人】妙賢」，被告的名露出、「金」被吃掉）
+    order = list(party_tags)
+    text = _replace(text, {n: f"\ue000{k}\ue001" for k, n in enumerate(order)})
+    text = _replace(text, other_tags)
+    text = re.sub("\ue000([0-9]+)\ue001", lambda m: party_tags[order[int(m.group(1))]], text)
     return mask(text)[0]
+
+
+def _replace(text: str, tags: Dict[str, str]) -> str:
+    if not tags:
+        return text
+    names = sorted(tags, key=len, reverse=True)       # 長的先比對：「王小明」不會先被「王小」吃掉
+    pattern = re.compile("|".join(_GAP.join(map(re.escape, n)) for n in names))
+    return pattern.sub(lambda m: tags[re.sub(r"\s", "", m.group())], text)
 
 
 def _copy_cases(src: Path, out: Path) -> int:
@@ -150,6 +165,14 @@ def name_document_frequency(names: Iterable[str], texts: Iterable[str]) -> Dict[
     return df
 
 
+def allowed_names(cands: Iterable[str], df: Dict[str, int], prefix_name_docs: Dict[str, int]) -> set:
+    """可以遮的名字：在全部判決出現不超過 MAX_DF 件，而且前兩個字不是一般詞的開頭（見 COMMON_PREFIX_RATIO）。
+    df：名字與前兩個字在全部判決出現的件數；prefix_name_docs：人名辨識找到以某兩個字開頭的名字的件數。"""
+    common = {b for b, k in prefix_name_docs.items()
+              if df.get(b, 0) >= COMMON_PREFIX_MIN_DF and df.get(b, 0) >= COMMON_PREFIX_RATIO * k}
+    return {n for n in cands if df.get(n, 0) <= MAX_DF and n[:2] not in common}
+
+
 def third_parties(names: Iterable[str], text: str, parties: Dict[str, List[str]],
                   allowed: Optional[set] = None) -> List[str]:
     """人名辨識的結果 → 要換成【關係人】的名字（依在全文出現的順序）。
@@ -174,9 +197,11 @@ def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None) -> Dict:
             if missing:
                 raise SystemExit(f"{ner} 少了 {missing:,} 件的人名辨識結果，先用 retrieval.ner_criminal 補跑")
             # 名字要看在全部判決裡出現幾件：一般詞、藥名會出現在很多件
-            cands = {n for v in found.values() for n in candidate_names(v)}
-            df = name_document_frequency(cands, (t for (t,) in r.execute("SELECT text FROM full_text_raw")))
-            allowed = {n for n, k in df.items() if k <= MAX_DF}
+            per_doc = [set(candidate_names(v)) for v in found.values()]
+            cands = set().union(*per_doc)
+            prefixes = {n[:2] for n in cands}
+            df = name_document_frequency(cands | prefixes, (t for (t,) in r.execute("SELECT text FROM full_text_raw")))
+            allowed = allowed_names(cands, df, collections.Counter(p for v in per_doc for p in {n[:2] for n in v}))
     with closing(sqlite3.connect(f"file:{raw}?mode=ro", uri=True)) as r, closing(sqlite3.connect(db)) as o:
         r.row_factory = sqlite3.Row
         rows = {row for (row,) in o.execute("SELECT row FROM cases")}
