@@ -25,17 +25,14 @@ import pandas as pd
 
 import config
 from retrieval.engine import TfidfIndex
-from retrieval.masking import _NAME, _NOT_NAME, mask
+from retrieval.masking import mask
 
-# 刑事判決裡常寫在人名前面的稱謂（民事的「訴外人」等見 retrieval.masking.third_party_names）
-ROLES = ("被害人", "告訴人", "證人", "訴外人", "店員", "店長", "店經理", "經理", "警員", "員警", "職員", "護理師", "醫師",
-         "司機", "老闆", "負責人", "管理員", "保全", "女友", "男友", "前妻", "前夫", "同居人", "友人", "同事", "鄰居",
-         "母親", "父親", "配偶", "兒子", "女兒", "胞兄", "胞弟", "胞姊", "胞妹", "少年", "屋主", "住戶")
-_ROLE_NAME_RE = re.compile(r"(?:" + "|".join(ROLES) + r")" + _NOT_NAME + r"(" + _NAME + r")")
-# 沒有稱謂、但後面的字足以判斷是人名：「在羅智平加盟經營之全家」「由陳大華所管領」
-_OWNER_NAME_RE = re.compile(r"(?<=[在由向與為、，])" + _NOT_NAME + r"(" + _NAME + r")(?=加盟|所?經營|所?管領|所有之|開設)")
+# 遮名只用當事人欄位（資料集的 criminals）。以前另外用稱謂、姓氏表猜第三人（「被害人施用海洛因」的「施用海」），
+# 會把一般詞當成名字，2026-12 起不再猜（見 retrieval.criminal_fulltext）。
 
 NAME = "retrieval_criminal_v1"
+# 網站優先讀的版本：v2 的 full_text 只依當事人欄位遮名（retrieval.criminal_fulltext）；沒有時退回 v1
+SERVING_NAMES = ("retrieval_criminal_v2", NAME)
 PER_CHARGE = 1500
 INDEX_CHARS = 600
 SUMMARY_LEN = 90
@@ -44,6 +41,15 @@ VOCAB_SAMPLE = 60_000
 
 def artifact_dir(base: Optional[Path] = None) -> Path:
     return Path(base or config.ARTIFACTS_DIR) / NAME
+
+
+def serving_dir(base: Optional[Path] = None) -> Path:
+    """網站讀的檢索資料夾：有 retrieval_criminal_v2 就用它，否則 retrieval_criminal_v1。"""
+    for name in SERVING_NAMES:
+        path = Path(base or config.ARTIFACTS_DIR) / name
+        if (path / "index.joblib").exists():
+            return path
+    return artifact_dir(base)
 
 
 def sentence_text(meta: Dict) -> Optional[str]:
@@ -65,8 +71,6 @@ def sentence_text(meta: Dict) -> Optional[str]:
 def masked(text: str, defendants: List[str]) -> str:
     for name in sorted({n for n in defendants if n and len(n) >= 2}, key=len, reverse=True):
         text = text.replace(name, "被告")
-    for name in sorted(set(_ROLE_NAME_RE.findall(text)) | set(_OWNER_NAME_RE.findall(text)), key=len, reverse=True):
-        text = text.replace(name, name[0] + "○" * (len(name) - 1))
     return mask(text)[0]
 
 

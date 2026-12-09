@@ -152,7 +152,7 @@ export default function CriminalReading({ guide, error, onRetry, live = null, on
         {guide && (
           <Disclosure summary={<h2 id="about-title" className="text-lg font-bold">關於這些標示</h2>}>
             <p className="text-hint text-muted-foreground">段落依判決書的標題與編號自動切分、標示，可能有誤，請以判決原文為準。</p>
-            <p className="text-sm text-muted-foreground">辨識到的被告姓名換成「被告」，其他人名換成【關係人】。自動遮名可能有遺漏。</p>
+            <p className="text-sm text-muted-foreground">被告、辯護人等當事人依判決的當事人欄位換成【被告】【代理人】；法官、書記官、檢察官換成職稱；其他人名由自動人名辨識找出，換成【關係人】。自動遮名可能有遺漏。</p>
           </Disclosure>
         )}
       </main>

@@ -146,7 +146,7 @@ docker compose up --build
 | `civil_defense_v1/` | 民事被告端勝敗模型（選用） | 同上（上傳後才下載得到；沒有時被告改用原告端模型） |
 | `retrieval_civil_defense_v2/` | 民事被告答辯的檢索索引（選用，約 600 MB） | 同上（沒有時被告只用對方的主張找相似判決） |
 | `retrieval_civil_v7/` | 民事相似判決檢索（約 3.1 GB） | 同上，或 `bash scripts/sync_retrieval.sh civil` |
-| `retrieval_criminal_v1/` | 刑事相似判決檢索（約 481 MB） | `scripts/sync_criminal_models.sh`（和刑事 SVM 一起下載），或 `bash scripts/sync_retrieval.sh criminal` |
+| `retrieval_criminal_v2/` | 刑事相似判決檢索與判決全文（約 1.56 GB；全文只依當事人欄位＋人名辨識遮名，HF `b43682f`；舊的 `retrieval_criminal_v1/` 留在 HF 沒刪） | `scripts/sync_criminal_models.sh`（和刑事 SVM 一起下載），或 `bash scripts/sync_retrieval.sh criminal` |
 
 刑事檢索也已上傳。可用 `bash scripts/sync_retrieval.sh civil`、`criminal` 或 `all` 單獨同步檢索資料；加 `--dry-run` 先看清單。本機有自訂導讀時先備份。分析用原始資料庫尚未納入同步。分享決策與上傳方式見 [`docs/模型檔上傳.md`](docs/模型檔上傳.md)。
 

@@ -15,7 +15,7 @@ API 文件（可以直接在網頁上試）：http://127.0.0.1:8000/docs
 | `main.py` | 路由（全部在 `/api` 底下） |
 | `schemas.py` | 輸入輸出格式；前端的 `frontend/src/api/types.ts` 和它一一對應 |
 | `civil_service.py` | 民事：讀模型與檢索資料，算勝訴機率、相似判決、金額範圍、證據對照、常見抗辯、判決導讀 |
-| `criminal_service.py` | 刑事：讀模型（`artifacts/criminal_v1`）與檢索資料（`artifacts/retrieval_criminal_v1`），算罪名、法條、刑度、相似判決；刑度有 ELECTRA 時用 ELECTRA（下半部 `CriminalTermService`），沒有時用 SVM；沒有模型檔時回傳示例資料 |
+| `criminal_service.py` | 刑事：讀模型（`artifacts/criminal_v1`）與檢索資料（`artifacts/retrieval_criminal_v2`，沒有時 `retrieval_criminal_v1`），算罪名、法條、刑度、相似判決；刑度有 ELECTRA 時用 ELECTRA（下半部 `CriminalTermService`），沒有時用 SVM；沒有模型檔時回傳示例資料 |
 | `followup.py` | 追問的固定題庫 |
 | `llm/` | LLM 追問，見下面的「LLM」 |
 | `quality.py` | 描述的品質檢查 |
@@ -150,4 +150,4 @@ python -m retrieval.criminal_guides --db data_opendata/db --cases artifacts/retr
 - `--db` 接受多個原文 SQLite 檔案，或含 `刑事判決_全國地院_*.db` 的目錄。只讀取既有檢索樣本對應的 `full_text`，不重新抽樣。以司法院網址裡的判決 ID 對應；同一個 ID 有多件時不用。
 - 正式導讀使用 `--require-full`：全部樣本都有原文才更新。缺漏或有歧義時回報件數並保留既有導讀，不允許 CAIL fact 備援。
 - 舊版的 `--data` 仍可供開發時檢查資料集節錄，不能用來宣稱完整原文覆蓋。本機先前只有臺北 `judgments.db`，因此 88,376 件中只有 6,908 件有全文，其餘是 fact；2026-11-14 的遮名原文包已補齊這批樣本。
-- 遮名：辨識到的被告換成「被告」；有稱謂的人名（被害人、證人、共犯、會長、法官等）和列舉在後面的人名換成【關係人】，全文重複出現的姓名一併替換。支援跨行姓名及夾帶括註的人名清單；沒有稱謂或不符規則的姓名仍可能漏遮，並非完整的人名辨識。
+- 遮名（`retrieval_criminal_v2`，建資料時遮好，網站讀的時候不再猜）：只用當事人欄位遮被告、自訴人、辯護人與代理人（【被告】【自訴人】【代理人】）；法官、書記官、檢察官等換成職稱標籤；其他人名用 CKIP 人名辨識找出、保守篩選後換成【關係人】，誤遮規則表在 `retrieval/ner_fixes.tsv`。人名辨識漏掉的名字仍可能露出（見 `docs/資料版本.md`）。

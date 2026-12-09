@@ -1,7 +1,7 @@
 """
 刑事：罪名、法條、刑度分布、相似判決。
 
-模型（artifacts/criminal_v1）與檢索資料（artifacts/retrieval_criminal_v1）在啟動時讀進記憶體。
+模型（artifacts/criminal_v1）與檢索資料（artifacts/retrieval_criminal_v2，沒有時 retrieval_criminal_v1）在啟動時讀進記憶體。
 沒有模型時整個刑事回傳示例資料（mock = true）；有模型、沒有檢索資料時 similar 是空清單，前端顯示「開發中」。
 相似判決只在「含預測的第一個罪名」的判決裡找，這類判決太少時才放寬到全部。
 每個罪名另外統計相似判決中含這個罪名的案件的宣告刑分布（similar_sentence），和模型推估並列。
@@ -47,7 +47,7 @@ class CriminalService:
         model_dir = model_service.artifact_dir(artifacts_dir)
         if (model_dir / "model.joblib").exists():
             self.model, self.meta = model_service.load(model_dir)
-        retrieval_dir = retrieval_criminal.artifact_dir(artifacts_dir)
+        retrieval_dir = retrieval_criminal.serving_dir(artifacts_dir)
         if (retrieval_dir / "index.joblib").exists():
             self.index = TfidfIndex.load(retrieval_dir / "index.joblib")
             self.db_path = retrieval_dir / "cases.sqlite"
@@ -262,7 +262,7 @@ N_TERM_BUCKETS = 6
 # 訓練資料裡地址、門牌是 ○ 與 0；網站遮名用【姓名】這類標記，模型沒看過。
 # 送進模型前換成訓練資料裡的寫法。只影響模型輸入，顯示給使用者的文字不變。
 _TO_TRAINING_STYLE = [
-    (re.compile(r"【(?:姓名|關係人|原告|被告)[0-9]*】"), "甲○○"),     # 判決多人時編號：【被告2】
+    (re.compile(r"【(?:姓名|關係人|原告|被告|自訴人|代理人)[0-9]*】"), "甲○○"),     # 判決多人時編號：【被告2】
     (re.compile(r"【地址】"), "○○市○○區○○路000號"),
     (re.compile(r"【電話】"), "0000000000"),
     (re.compile(r"【身分證字號】"), "Z000000000"),
