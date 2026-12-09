@@ -276,9 +276,9 @@ export interface LiveReasoning {
 export interface Guide {
   case: SimilarCase;
   paragraphs: { function: GuideFunction; label: string; text: string }[];
-  /** 民事「法院怎麼認定」：有標註的判決才有，沒有時是 null 或不存在 */
+  /** 「法院怎麼認定」：有標註的判決才有，沒有時是 null 或不存在。民事的 paragraph 對 paragraphs，刑事對 criminal.paragraphs */
   reasoning?: Reasoning | null;
-  /** 當場標註的狀態；舊版後端與刑事沒有這個欄位 */
+  /** 當場標註的狀態；舊版後端沒有這個欄位，刑事沒有全文的判決是 null */
   reasoning_status?: ReasoningStatus | null;
   /** 刑事導讀：全文依原本順序分段；沒有全文時是 null（只顯示摘要與原文連結） */
   criminal?: {

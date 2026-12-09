@@ -24,14 +24,18 @@ export class ApiError extends Error {
  * 只是隨機字串，不含任何個人資料；瀏覽器不能存（例如無痕模式）時每次重新產生。
  */
 const DEVICE_KEY = "jd-device-id";
+// 記在記憶體：localStorage 不能用時（無痕模式、Node 25 內建但沒設定檔案的 localStorage）同一頁仍用同一個代號，
+// 不會每個請求都換一個（那樣每小時的次數上限就擋不住）
+let device: string | null = null;
 export function deviceId(): string {
+  if (device) return device;
   try {
     const saved = localStorage.getItem(DEVICE_KEY);
-    if (saved && /^[A-Za-z0-9-]{8,64}$/.test(saved)) return saved;
+    if (saved && /^[A-Za-z0-9-]{8,64}$/.test(saved)) return (device = saved);
   } catch { /* 無痕模式等不能用 localStorage */ }
-  const id = globalThis.crypto?.randomUUID?.() ?? `d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-  try { localStorage.setItem(DEVICE_KEY, id); } catch { /* 同上 */ }
-  return id;
+  device = globalThis.crypto?.randomUUID?.() ?? `d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  try { localStorage.setItem(DEVICE_KEY, device); } catch { /* 同上 */ }
+  return device;
 }
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
@@ -77,8 +81,8 @@ export const api = {
   civilReport: (input: CivilInput) => reportRequest<CivilReport>("/civil/report", input),
   criminalReport: (text: string) => reportRequest<CriminalReport>("/criminal/predict", { text }),
   guide: (source: string, caseId: number) => request<Guide>(`/judgments/${source}/${caseId}/guide`),
-  /** 開始當場標註（民事）；已經標好或正在標的不會重複花錢 */
-  startReasoning: (caseId: number) => request<LiveReasoning>(`/judgments/civil/${caseId}/reasoning`, {}),
+  /** 開始當場標註（source：civil／criminal）；已經標好或正在標的不會重複花錢 */
+  startReasoning: (source: string, caseId: number) => request<LiveReasoning>(`/judgments/${source}/${caseId}/reasoning`, {}),
   /** 查當場標註的進度；done 時一併回傳結果 */
-  reasoningStatus: (caseId: number) => request<LiveReasoning>(`/judgments/civil/${caseId}/reasoning`),
+  reasoningStatus: (source: string, caseId: number) => request<LiveReasoning>(`/judgments/${source}/${caseId}/reasoning`),
 };

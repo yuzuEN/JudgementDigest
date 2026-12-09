@@ -10,7 +10,7 @@
     OPENAI_API_KEY     OpenAI 的 key（JD_LLM_PROVIDER=openai）
     JD_LLM_PER_IP_HOUR 同一個 IP 每小時最多呼叫 LLM 幾次（預設 10）
     JD_LLM_PER_DAY     全站每天最多呼叫 LLM 幾次（預設 300）
-    JD_LIVE_REASONING  on：打開判決導讀時當場標註「法院怎麼認定」（民事，backend/live_reasoning.py）；預設關閉
+    JD_LIVE_REASONING  on：打開判決導讀時當場標註「法院怎麼認定」（民事、刑事，backend/live_reasoning.py）；預設關閉
     ANTHROPIC_API_KEY  當場標註用的 Claude key（抽查的數字只對 Claude 成立，所以不用上面的 Gemini／OpenAI）
     JD_LIVE_DIR        當場標註的快取資料夾，要可寫入（預設 repo 根目錄的 live/；Docker 裡是 /app/live）
     JD_LIVE_RUNS       每個論點單位標幾輪取多數決（預設 3，和抽查相同）

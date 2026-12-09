@@ -90,3 +90,65 @@ describe("當場標註", () => {
     expect(deviceId()).toBe(headers["X-Device-Id"]);
   });
 });
+
+/** 刑事：段落是 criminal.paragraphs，卡片只顯示刑事抽查過的標籤（RULE、EXP 不顯示） */
+const CRIMINAL_GUIDE = {
+  ...GUIDE, paragraphs: [], labeler: "criminal-rule-v1",
+  criminal: { source: "judgment" as const, judgment_date: "2024-01-01", paragraphs: [
+    { function: "verdict" as const, label: "主文", text: "被告犯竊盜罪，處拘役參拾日。" },
+    { function: "evidence" as const, label: "證據", text: "上揭犯罪事實，業據被告坦承不諱，足認被告之自白與事實相符。" },
+    { function: "court" as const, label: "論罪科刑", text: "核被告所為，係犯刑法第320條第1項之竊盜罪。審酌被告犯後坦承犯行等一切情狀。" },
+  ] },
+};
+/** 引文在第 i 段的位置（測試資料用 indexOf 算，不手寫數字） */
+const at = (paragraph: number, quote: string) => {
+  const start = CRIMINAL_GUIDE.criminal.paragraphs[paragraph].text.indexOf(quote);
+  return { quote, paragraph, start, end: start + quote.length };
+};
+const CRIMINAL_REASONING = {
+  labeler: "llm-p6.8c", manual_version: "v0.14c", items: [
+    { label: "EV", polarity: "不利被告", ...at(1, "足認被告之自白與事實相符") },
+    { label: "SUB", ...at(2, "核被告所為，係犯刑法第320條第1項之竊盜罪") },
+    { label: "SENT", ...at(2, "審酌被告犯後坦承犯行等一切情狀") },
+    { label: "RULE", ...at(2, "竊盜罪") },
+    { label: "EXP", ...at(1, "坦承不諱") },
+  ] };
+const openCriminal = () => renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/criminal/31");
+
+describe("刑事的當場標註", () => {
+  it("還沒標 → 自動開始，結果出來後依刑事的分組顯示，點一下標出原文", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { calls } = mockApi({
+      "GET /judgments/criminal/31/guide": () => ({ ...CRIMINAL_GUIDE, reasoning: null, reasoning_status: "none" }),
+      "POST /judgments/criminal/31/reasoning": () => ({ status: "pending", reasoning: null }),
+      "GET /judgments/criminal/31/reasoning": () => ({ status: "done", reasoning: CRIMINAL_REASONING }),
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    openCriminal();
+    expect(within(await card()).getByRole("status")).toHaveTextContent("AI 正在閱讀這件判決");
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await waitFor(() => expect(document.querySelector("[aria-labelledby=reasoning-title]")).toHaveTextContent("係犯刑法第320條"));
+    const c = document.querySelector("[aria-labelledby=reasoning-title]") as HTMLElement;
+    expect(within(c).getAllByRole("heading", { level: 3 }).map((h) => h.textContent))
+      .toEqual(["法律上怎麼認定", "證據怎麼評價", "刑度怎麼決定"]);
+    expect(c).not.toHaveTextContent("坦承不諱」");                 // EXP 不顯示
+    expect(c).toHaveTextContent("請特別對照原文");                  // EV 附註
+    expect(within(c).getByRole("link", { name: /刑度怎麼決定的說明/ })).toHaveAttribute("href", `/guide#${encodeURIComponent("刑度怎麼決定")}`);
+    expect(calls.filter((x) => x.key === "POST /judgments/criminal/31/reasoning")).toHaveLength(1);
+    await user.click(within(c).getByRole("button", { name: /審酌被告犯後坦承犯行/ }));
+    // 慢的機器上，點下去之後畫面不一定馬上更新：等標示出現（最多 3 秒）
+    await waitFor(() => expect(document.querySelector("#para-2 mark")).toHaveTextContent("審酌被告犯後坦承犯行等一切情狀"),
+      { timeout: 3000 });
+    expect(document.querySelector("#para-1 mark")).toBeNull();
+  });
+
+  it("沒有全文的判決（狀態是 null）不顯示卡片、不開始標註", async () => {
+    const { calls } = mockApi({
+      "GET /judgments/criminal/31/guide": () => ({ ...CRIMINAL_GUIDE, criminal: null, reasoning: null, reasoning_status: null }),
+    });
+    openCriminal();
+    await screen.findByRole("heading", { name: "判決資料" });
+    expect(screen.queryByRole("heading", { name: "法院怎麼認定" })).not.toBeInTheDocument();
+    expect(calls.some((x) => x.key.includes("/reasoning"))).toBe(false);
+  });
+});

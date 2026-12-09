@@ -1,5 +1,5 @@
 """
-判決導讀「法院怎麼認定」的當場標註（民事）。
+判決導讀「法院怎麼認定」的當場標註（民事、刑事各一個 LiveReasoning，domain 區分）。
 
 預先標好的只有 annotation_guide_v1 的幾件 demo 判決（backend/reasoning.py）。其他判決在使用者打開導讀時才標：
 
@@ -20,6 +20,13 @@
   - 同一件判決同時只會有一個背景工作；已經標好的直接讀快取，不再花錢
   - 同時最多 case_workers 件、call_workers 個 API 呼叫，避免後端卡住或撞到速率限制
 次數記在記憶體（同 llm/limits.py），花費記在 jobs 表，重啟後當天的花費仍會算進去。
+
+刑事（domain="criminal"，2026-12）：
+  - 單位是判決導讀段落（criminal_guides.segment）裡可以標的段落，整段一個單位，和刑事抽查同一種單位
+    （annotation.guide_batch.build_criminal → sample_criminal.eligible）
+  - prompt 用 SYSTEM_CRIMINAL（凍結的 p6.8c，手冊 v0.14c）；export 的位置是導讀段落序號＋段落內的位置
+  - 快取放在 live_dir/criminal/，和民事分開；刑事原文包（full_text）重建、分段程式改過之後要整個刪掉重標
+  - 次數上限、每天的花費上限和民事共用（main.create_app 用 share_limits 接起來），不會因為分兩邊而加倍
 """
 import logging
 import os
@@ -32,9 +39,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
-from annotation.annotate import INSERT, MODEL, PRICE, parse_response
-from annotation.guide_batch import build, export
-from annotation.prompts_v6 import MANUAL_VERSION, PROMPT_VERSION, SYSTEM_CIVIL, USER_TEMPLATE
+from annotation.annotate import DOMAINS, INSERT, MODEL, PRICE, parse_response
+from annotation.guide_batch import build, build_criminal, export
+from annotation.prompts_v6 import USER_TEMPLATE
 from annotation.sample import SCHEMA
 from backend.llm.limits import UsageLimiter
 
@@ -67,11 +74,23 @@ def usage_cost(usage) -> float:
             + usage.output_tokens * PRICE["output"]) / 1e6
 
 
+CRIMINAL_SUBDIR = "criminal"
+
+
+def live_dir_for(live_dir: Path, domain: str) -> Path:
+    """民事的快取直接放在 live_dir（和第一版相同，已標好的不用搬）；刑事放在 live_dir/criminal/。"""
+    return Path(live_dir) if domain == "civil" else Path(live_dir) / CRIMINAL_SUBDIR
+
+
 class LiveReasoning:
-    def __init__(self, live_dir: Path, cases_db: Optional[Path], *, runs: int = 3, per_day: int = 150,
-                 per_device_hour: int = 10, usd_per_day: float = 20.0, case_workers: int = 3, call_workers: int = 8,
-                 client=None, clock: Callable[[], float] = time.time):
-        """client：anthropic.Anthropic() 或測試用的假 client；None 時有 ANTHROPIC_API_KEY 就自己建立。"""
+    def __init__(self, live_dir: Path, cases_db: Optional[Path], *, domain: str = "civil", runs: int = 3,
+                 per_day: int = 150, per_device_hour: int = 10, usd_per_day: float = 20.0, case_workers: int = 3,
+                 call_workers: int = 8, client=None, clock: Callable[[], float] = time.time):
+        """client：anthropic.Anthropic() 或測試用的假 client；None 時有 ANTHROPIC_API_KEY 就自己建立。
+        domain：civil（cases_db 是 retrieval_civil 的 cases.sqlite）／criminal（retrieval_criminal_v1 的 cases.sqlite）。"""
+        self.domain = domain
+        cfg = DOMAINS[domain]
+        self.system, self.manual_version, self.prompt_version = cfg["system"], cfg["manual_version"], cfg["prompt_version"]
         self.live_dir, self.cases_db = Path(live_dir), cases_db
         self.ann_db, self.guide_db = self.live_dir / "annotation.sqlite", self.live_dir / "guide.sqlite"
         self.runs, self.usd_per_day, self.clock = runs, usd_per_day, clock
@@ -84,6 +103,7 @@ class LiveReasoning:
         self._jobs = ThreadPoolExecutor(max_workers=case_workers, thread_name_prefix="live-case")
         self._calls = ThreadPoolExecutor(max_workers=call_workers, thread_name_prefix="live-call")
         self._futures = []
+        self._peers = []                       # 共用花費上限的另一個 LiveReasoning（share_limits）
         if self.enabled:
             self.live_dir.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.ann_db)) as con:
@@ -105,10 +125,16 @@ class LiveReasoning:
             row = con.execute("SELECT status FROM jobs WHERE case_id = ?", (case_id,)).fetchone()
         return row[0] if row else "none"
 
-    def spent_today(self) -> float:
+    def _spent_own(self) -> float:
+        if not self.enabled:
+            return 0.0
         day = datetime.fromtimestamp(self.clock(), TAIPEI).strftime("%Y-%m-%d")
         with closing(sqlite3.connect(self.ann_db)) as con:
             return con.execute("SELECT COALESCE(SUM(cost), 0) FROM jobs WHERE day = ?", (day,)).fetchone()[0]
+
+    def spent_today(self) -> float:
+        """今天的估算花費；和 share_limits 接起來的另一邊（民事／刑事）合計。"""
+        return self._spent_own() + sum(p._spent_own() for p in self._peers)
 
     def request(self, case_id: int, who: str) -> str:
         """開始標註一件判決。回傳 done／pending／limited／budget／unavailable。"""
@@ -126,7 +152,7 @@ class LiveReasoning:
             with closing(sqlite3.connect(self.ann_db)) as con:
                 con.execute("INSERT OR REPLACE INTO jobs (case_id, status, prompt_version, units, cost, day, started_at) "
                             "VALUES (?, 'pending', ?, 0, COALESCE((SELECT cost FROM jobs WHERE case_id = ?), 0), ?, ?)",
-                            (case_id, PROMPT_VERSION, case_id, now.strftime("%Y-%m-%d"), now.isoformat(timespec="seconds")))
+                            (case_id, self.prompt_version, case_id, now.strftime("%Y-%m-%d"), now.isoformat(timespec="seconds")))
                 con.commit()
         self._futures.append(self._jobs.submit(self._run_safely, case_id))
         return "pending"
@@ -141,16 +167,17 @@ class LiveReasoning:
 
     def _run(self, case_id: int) -> None:
         with self._lock:
-            built = build(self.cases_db, self.ann_db, [case_id])
+            builder = build if self.domain == "civil" else build_criminal
+            built = builder(self.cases_db, self.ann_db, [case_id])
         if case_id in built["missing"]:
-            self._finish(case_id, "failed", 0.0, "找不到這件判決的法院判斷段")
+            self._finish(case_id, "failed", 0.0, "找不到這件判決的法院判斷段" if self.domain == "civil" else "找不到這件判決的全文")
             return
         with closing(sqlite3.connect(self.ann_db)) as con:
             units = con.execute("SELECT sample_id, prev_text, para_text, next_text FROM paragraphs "
                                 "WHERE case_id = ? ORDER BY para_idx", (case_id,)).fetchall()
             done = {(r[0], r[1]) for r in con.execute(
                 "SELECT DISTINCT a.sample_id, a.run_no FROM annotations a JOIN paragraphs p ON p.sample_id = a.sample_id "
-                "WHERE p.case_id = ? AND a.prompt_version = ?", (case_id, PROMPT_VERSION))}
+                "WHERE p.case_id = ? AND a.prompt_version = ?", (case_id, self.prompt_version))}
         todo = [(u, run) for u in units for run in range(1, self.runs + 1) if (u[0], run) not in done]
         futures = [self._calls.submit(self._annotate_unit, *u, run) for u, run in todo]
         cost, failed = 0.0, 0
@@ -163,7 +190,7 @@ class LiveReasoning:
             return
         with self._lock:
             tmp = self.guide_db.with_suffix(".tmp")
-            export(self.ann_db, tmp, PROMPT_VERSION)
+            export(self.ann_db, tmp, self.prompt_version, domain=self.domain)
             os.replace(tmp, self.guide_db)      # 換檔是原子的，讀的人不會讀到寫一半的檔案
         self._finish(case_id, "done", cost, None, units=len(units))
 
@@ -173,7 +200,7 @@ class LiveReasoning:
             try:
                 resp = self.client.messages.create(
                     model=MODEL, max_tokens=MAX_TOKENS,
-                    system=[{"type": "text", "text": SYSTEM_CIVIL, "cache_control": {"type": "ephemeral"}}],
+                    system=[{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
                     messages=[{"role": "user", "content": USER_TEMPLATE.format(prev=prev, target=para, next=nxt)}])
                 break
             except Exception as e:  # 網路、速率限制等，稍等重試
@@ -183,11 +210,11 @@ class LiveReasoning:
             return False, 0.0
         cost = usage_cost(resp.usage)
         raw = "".join(b.text for b in resp.content if b.type == "text").strip()
-        rows = parse_response(raw, para, domain="civil")
+        rows = parse_response(raw, para, domain=self.domain)
         now = datetime.now().isoformat()
         with self._lock, closing(sqlite3.connect(self.ann_db)) as con:
-            con.executemany(INSERT, [(sample_id, ANNOTATOR, run, lab, pol, q, conf, v, sub, MANUAL_VERSION, PROMPT_VERSION,
-                                      raw, now) for lab, pol, q, conf, v, sub in rows])
+            con.executemany(INSERT, [(sample_id, ANNOTATOR, run, lab, pol, q, conf, v, sub, self.manual_version,
+                                      self.prompt_version, raw, now) for lab, pol, q, conf, v, sub in rows])
             con.commit()
         return rows[0][0] != "PARSE_ERROR", cost
 
@@ -204,10 +231,18 @@ class LiveReasoning:
         with closing(sqlite3.connect(self.ann_db)) as con:
             by = dict(con.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
             total = con.execute("SELECT COALESCE(SUM(cost), 0) FROM jobs").fetchone()[0]
-        return {"enabled": True, "jobs": by, "spent_today": round(self.spent_today(), 4), "spent_total": round(total, 4),
-                "usd_per_day": self.usd_per_day, "runs": self.runs, "prompt_version": PROMPT_VERSION}
+        return {"enabled": True, "domain": self.domain, "jobs": by, "spent_today": round(self.spent_today(), 4),
+                "spent_total": round(total, 4), "usd_per_day": self.usd_per_day, "runs": self.runs,
+                "prompt_version": self.prompt_version}
 
     def drain(self) -> None:
         """測試與暖機用：等目前所有背景工作做完。"""
         while self._futures:
             self._futures.pop(0).result()
+
+
+def share_limits(a: "LiveReasoning", b: "LiveReasoning") -> None:
+    """民事、刑事共用同一組上限：每支手機每小時、全站每天的件數，以及每天的花費（兩邊合計）。"""
+    b.limit = a.limit
+    a._peers.append(b)
+    b._peers.append(a)

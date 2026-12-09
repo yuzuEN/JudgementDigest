@@ -14,12 +14,18 @@ import { PhoneCollapse } from "./PhoneCollapse";
  * 新元件：shadcn 沒有「可點的引文清單」，用 Card ＋ 原生 button 組成，顏色只用既有 token。
  */
 
-/** 卡片上的分組與順序（標籤代碼見 annotation/論點標註手冊）。 */
-export const REASONING_GROUPS: { label: string; title: string; hint: string }[] = [
-  { label: "CONCL", title: "法院的結論", hint: "每項請求准不准" },
-  { label: "SUB", title: "法律上怎麼認定", hint: "把事實套進法律要件" },
-  { label: "EV", title: "證據怎麼評價", hint: "採信或不採信哪些證據" },
-  { label: "DAM", title: "金額怎麼決定", hint: "賠償或給付金額的斟酌" },
+/**
+ * 卡片上的分組與順序（標籤代碼見 annotation/論點標註手冊）。
+ * hint 是標題下的一行說明，term 是說明頁（knowledge.ts 的 RESULT_TERMS）裡「算／不算」的完整說明。
+ * 2026-12 依手冊的定義改寫（民事 v0.6 第五節＋v0.9；刑事 v0.14c）：寫出邊界，例如只列出證據不算評價、
+ * 照公式算的金額不算法院斟酌。手冊的定義本身未經法律專業人員審閱。
+ */
+export interface ReasoningGroup { label: string; title: string; hint: string; term?: string }
+export const REASONING_GROUPS: ReasoningGroup[] = [
+  { label: "CONCL", title: "法院的結論", hint: "原告（或反訴、上訴）的每一項請求，法院准了還是駁回", term: "法院的結論" },
+  { label: "SUB", title: "法律上怎麼認定", hint: "把查到的事實套進法律規定的條件，判斷成不成立", term: "法律上怎麼認定" },
+  { label: "EV", title: "證據怎麼評價", hint: "對具體的證據（證詞、文件、鑑定等）採不採信，或從證據推出什麼事實", term: "證據怎麼評價" },
+  { label: "DAM", title: "金額怎麼決定", hint: "法院自己斟酌決定賠償或給付多少", term: "金額怎麼決定" },
   { label: "EXP", title: "依常理怎麼判斷", hint: "法院用一般經驗、常情或社會通念判斷" },
   { label: "BOP", title: "舉證責任", hint: "應該由誰證明" },
 ];
@@ -43,12 +49,42 @@ export const REASONING_SHOWN: Record<string, "ok" | "note"> = {
   EV: "note",
 };
 
+/** 刑事（手冊 v0.14c 第十一節，刑事凍結）：卡片上的分組與順序 */
+export const REASONING_GROUPS_CRIMINAL: ReasoningGroup[] = [
+  { label: "SUB", title: "法律上怎麼認定", hint: "把事實套進犯罪的條件：成立什麼罪，以及依法必須減輕或沒收的部分", term: "法律上怎麼認定" },
+  { label: "EV", title: "證據怎麼評價", hint: "對具體的證據採不採信，或從證據推出事實（包括被告有沒有故意）", term: "證據怎麼評價" },
+  { label: "SENT", title: "刑度怎麼決定", hint: "法院斟酌刑度時考量了哪些情況、為什麼酌減", term: "刑度怎麼決定" },
+  { label: "ADM", title: "證據能不能用", hint: "哪些證據可以拿來當判決的依據；不是在講證據可不可信", term: "證據能不能用" },
+  { label: "PROC", title: "程序上怎麼處理", hint: "例如不受理、免訴、上訴不合法、簡式審判", term: "程序上怎麼處理" },
+];
+
+/**
+ * 刑事顯示哪些標籤（手冊 v0.14c 第十一節；門檻是 95% 下界 ≥ 0.80）：
+ *   SUB 25/25、PROC 22/22 單輪達標；SENT（v0.11c 25/25）、ADM（v0.8c 24/25）達標後回歸都沒變差 → ok
+ *   EV 單輪 21/24 未達，v0.11c–v0.14c 四輪合併 89/99、下界 0.824 → note（和民事一樣請使用者對照原文）
+ *   RULE 達標但只是法律的抽象規定，不是法院對本案的判斷，民事也不顯示 → 不顯示
+ *   EXP 四輪都未達 → 不顯示；CL、HI、UNC 沒有抽查 → 不顯示
+ */
+export const REASONING_SHOWN_CRIMINAL: Record<string, "ok" | "note"> = {
+  SUB: "ok",
+  EV: "note",
+  SENT: "ok",
+  ADM: "ok",
+  PROC: "ok",
+};
+
+export type ReasoningDomain = "civil" | "criminal";
+const CONFIG = {
+  civil: { groups: REASONING_GROUPS, shown: REASONING_SHOWN },
+  criminal: { groups: REASONING_GROUPS_CRIMINAL, shown: REASONING_SHOWN_CRIMINAL },
+};
+
 /** 當場標註的畫面狀態：後端的 ReasoningStatus，加上前端自己判斷的 slow（等太久） */
 export type LiveView = ReasoningStatus | "slow";
 
 /** 卡片上還沒有結果時要顯示的說明；null 表示不顯示卡片 */
 export const LIVE_MESSAGES: Partial<Record<LiveView, string>> = {
-  pending: "AI 正在閱讀這件判決的法院判斷，整理「法院怎麼認定」，大約需要一分鐘。可以先看判決全文，好了會自動出現。",
+  pending: "AI 正在閱讀這件判決的法院判斷，整理「法院怎麼認定」，大約需要一到兩分鐘。可以先看判決全文，好了會自動出現。",
   slow: "整理的時間比預期久，請稍後重新整理頁面。",
   failed: "這次沒有整理完成。",
   empty: "這件判決沒有找到可以標示的法院判斷。",
@@ -59,12 +95,13 @@ export const LIVE_MESSAGES: Partial<Record<LiveView, string>> = {
 /** 引文太長時是「開頭〔略〕結尾」，畫面上改成刪節號 */
 export const displayQuote = (q: string) => q.replace("〔略〕", "⋯⋯");
 
-/** 卡片要顯示的項目：只留 REASONING_SHOWN 裡的標籤，依 REASONING_GROUPS 分組 */
-export function shownGroups(reasoning: Reasoning | null | undefined) {
+/** 卡片要顯示的項目：只留 REASONING_SHOWN（刑事 REASONING_SHOWN_CRIMINAL）裡的標籤，依分組的順序 */
+export function shownGroups(reasoning: Reasoning | null | undefined, domain: ReasoningDomain = "civil") {
+  const { groups, shown } = CONFIG[domain];
   const items = (reasoning?.items ?? []).map((item, index) => ({ item, index }));
-  return REASONING_GROUPS
-    .filter((g) => REASONING_SHOWN[g.label])
-    .map((g) => ({ ...g, status: REASONING_SHOWN[g.label], items: items.filter((x) => x.item.label === g.label) }))
+  return groups
+    .filter((g) => shown[g.label])
+    .map((g) => ({ ...g, status: shown[g.label], items: items.filter((x) => x.item.label === g.label) }))
     .filter((g) => g.items.length > 0);
 }
 
@@ -99,7 +136,9 @@ function ReasoningGroup({ group: g, active, onSelect }: {
   return (
     <section aria-labelledby={`reasoning-${g.label}`} className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-2">
-        <h3 id={`reasoning-${g.label}`} className="text-base font-bold">{g.title}</h3>
+        <h3 id={`reasoning-${g.label}`} className="flex items-center gap-1 text-base font-bold">
+          {g.title}{g.term && <InfoLink to={g.term} label={`${g.title}的說明`} />}
+        </h3>
         <span className="text-sm text-muted-foreground">{g.items.length} 處</span>
       </div>
       <p className="text-sm text-muted-foreground">{g.hint}</p>
@@ -126,15 +165,16 @@ function ReasoningGroup({ group: g, active, onSelect }: {
   );
 }
 
-export function ReasoningCard({ reasoning, active, onSelect, live = null, onRetry }: {
+export function ReasoningCard({ reasoning, active, onSelect, live = null, onRetry, domain = "civil" }: {
   reasoning: Reasoning | null | undefined;
   active: number | null;
   onSelect: (index: number) => void;
   /** 當場標註的狀態（還沒有結果時才用得到） */
   live?: LiveView | null;
   onRetry?: () => void;
+  domain?: ReasoningDomain;
 }) {
-  const groups = shownGroups(reasoning);
+  const groups = shownGroups(reasoning, domain);
   if (!reasoning || groups.length === 0) {
     const message = live ? LIVE_MESSAGES[live] : undefined;
     if (!message) return null;

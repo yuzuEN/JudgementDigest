@@ -23,6 +23,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from backend import mock
+from backend import reasoning as reasoning_store
 from criminal.models import lay_terms, service as model_service
 from retrieval import criminal as retrieval_criminal, criminal_guides
 from retrieval.engine import TfidfIndex
@@ -39,6 +40,7 @@ class CriminalService:
     def __init__(self, artifacts_dir: Path, force_mock: bool = False):
         self.model = self.meta = self.index = None
         self.db_path: Optional[Path] = None
+        self.live = None          # 當場標註「法院怎麼認定」（backend/live_reasoning.py，domain=criminal），main.create_app 依設定接上
         self.term = CriminalTermService(artifacts_dir, force_mock)
         if force_mock:
             return
@@ -205,8 +207,38 @@ class CriminalService:
             if found is not None and "paragraphs" in found.keys():
                 criminal = {"source": found["source"], "judgment_date": found["judgment_date"],
                             "paragraphs": json.loads(found["paragraphs"])}
-        return {"case": self._case(rows[0]), "paragraphs": [], "criminal": criminal,
+        reasoning, status = None, None
+        if criminal is not None and criminal["source"] == "judgment":
+            reasoning = self._reasoning(case_id, criminal["paragraphs"])
+            status = "done" if reasoning else (self.live.status(case_id) if self.live else "unavailable")
+            if status == "done" and reasoning is None:
+                status = "empty"       # 標完了但沒有可顯示的項目（例如整件都是 NONE），前端不再重標
+        return {"case": self._case(rows[0]), "paragraphs": [], "criminal": criminal, "reasoning": reasoning,
+                "reasoning_status": status,
                 "labeler": criminal_guides.LABELER if criminal else "summary-only", "mock": False}
+
+    def _reasoning(self, case_id: int, paragraphs: List[Dict]) -> Optional[Dict]:
+        """當場標註的快取（刑事沒有預先標好的判決）。"""
+        if self.live is None or not self.live.enabled:
+            return None
+        return reasoning_store.for_paragraphs(self.live.guide_db, case_id, paragraphs)
+
+    def live_reasoning(self, case_id: int, who: Optional[str] = None) -> Optional[Dict]:
+        """當場標註：who 給了就開始標（POST），沒給只查狀態（GET）。找不到判決回傳 None；
+        只有資料集節錄（沒有全文）的判決沒有可標的段落，回傳 unavailable。"""
+        if self.mock or self.db_path is None:
+            return None
+        guide = self.guide(case_id)
+        if guide is None:
+            return None
+        if guide["reasoning"] is not None:
+            return {"status": "done", "reasoning": guide["reasoning"]}
+        if self.live is None or guide["reasoning_status"] in (None, "unavailable"):
+            return {"status": "unavailable", "reasoning": None}
+        status = self.live.request(case_id, who) if who is not None else self.live.status(case_id)
+        if status == "done":       # 標完了但沒有可顯示的項目
+            status = "empty"
+        return {"status": status, "reasoning": None}
 
 
 

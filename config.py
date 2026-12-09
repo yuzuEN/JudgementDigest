@@ -49,7 +49,10 @@ def use_data_pipeline() -> None:
 def git_commit() -> str:
     """目前的 commit（短）；工作區有還沒 commit 的改動就加上 -dirty。不在 Git 裡（或沒有 git）回傳空字串。"""
     def git(*args):
-        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=10)
+        # git 的輸出是 UTF-8；不指定的話 Windows 用 cp950 解碼，設了 core.quotepath off 後中文檔名
+        # （例如 docs/公開試用.md 有改動時）會解不開，stdout 變成 None
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10)
     try:
         head = git("rev-parse", "--short", "HEAD")
         if head.returncode:
