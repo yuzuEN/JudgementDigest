@@ -158,6 +158,17 @@ class TestOfficers(unittest.TestCase):
         got = officer_names(self.TEXT, [], {"被告": []})
         self.assertEqual(got, {"檢察官": ["黃彥翔", "毛麗雅"], "法官": ["張瑞德"], "書記官": ["鄭瓊琳"]})
 
+    def test_spaced_presiding_judge_title(self):
+        from retrieval.criminal_fulltext import officer_names
+        self.assertEqual(officer_names("刑事第五庭 審 判 長法 官 胡堅勤\n", [], {"被告": []}), {"法官": ["胡堅勤"]})
+
+    def test_signature_name_with_spaces_between_characters(self):
+        from retrieval.criminal_fulltext import officer_names
+        text = "書記官 何惠文\n書 記 官 黃 郁 頻\n"
+        officers = officer_names(text, [], {"被告": []})
+        self.assertEqual(officers, {"書記官": ["何惠文", "黃郁頻"]})
+        self.assertEqual(mask_by_parties(text, {}, [], officers), "書記官 【書記官1】\n書 記 官 【書記官2】\n")
+
     def test_parties_are_not_officers(self):
         from retrieval.criminal_fulltext import officer_names
         self.assertEqual(officer_names("法 官 張瑞德", ["張瑞德"], {"被告": ["張瑞德"]}), {})

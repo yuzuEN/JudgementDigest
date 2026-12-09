@@ -71,8 +71,10 @@ _SIGNATURE_LINE = re.compile(r"(?m)^[^\n]{0,20}(?:法[ 　]*官|書[ 　]*記[ �
 #   「本案經檢察官黃彥翔提起公訴，檢察官毛麗雅到庭執行職務」
 # 只收三、四個字的名字（兩個字的全文取代容易換到一般詞）
 _HAN3 = r"([一-鿿㐀-䶿]{3,4})"
+# 署名行的名字可能每個字中間有空白（「書 記 官 苗 益 槐」）
+_HAN3_SPACED = r"([一-鿿㐀-䶿](?:[ 　]?[一-鿿㐀-䶿]){2,3})"
 _SIGNED = re.compile(r"(?m)^[^\n]{0,20}?((?:審[ 　]*判[ 　]*長)?(?:法[ 　]*官|書[ 　]*記[ 　]*官|通[ 　]*譯))[ 　]+"
-                     + _HAN3 + r"(?=[ 　]*(?:\n|$|法[ 　]*官|書[ 　]*記[ 　]*官))")
+                     + _HAN3_SPACED + r"(?=[ 　]*(?:\n|$|法[ 　]*官|書[ 　]*記[ 　]*官))")
 _PROSECUTOR_SENTENCE = re.compile(r"檢察官" + _HAN3 + r"(?=提起公訴|聲請簡易判決|聲請以簡易判決|追加起訴|提起自訴|到庭執行職務|偵查起訴)")
 OFFICER_ROLES = ("法官", "司法事務官", "檢察事務官", "檢察官", "書記官", "通譯", "司法人員")
 
@@ -221,7 +223,7 @@ def officer_names(text: str, names: Iterable[str], parties: Dict[str, List[str]]
     names = [n for n in dict.fromkeys(names) if not any(n in p or p in n for p in party)]
     found: Dict[str, str] = {}
     flat = re.sub(r"[ 　]*\n[ 　]*", "", text)
-    structural = [(m.group(2), _TITLE_ROLE[re.sub(r"\s|審判長", "", m.group(1)) or "法官"]) for m in _SIGNED.finditer(text)]
+    structural = [(re.sub(r"[ 　]", "", m.group(2)), _TITLE_ROLE[re.sub(r"\s", "", m.group(1)).replace("審判長", "") or "法官"]) for m in _SIGNED.finditer(text)]
     structural += [(m.group(1), "檢察官") for m in _PROSECUTOR_SENTENCE.finditer(flat)]
     for n, role in structural:
         if "○" not in n and not any(n in p or p in n for p in party) and not _NOT_THIRD_PARTY.search(n):
