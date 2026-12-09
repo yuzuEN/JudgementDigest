@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.criminal_service import CriminalService
-from retrieval.criminal_guides import build, clean, dataset_guide, dataset_rows, judgment_guide, judgment_id, segment
+from retrieval.criminal_guides import build, clean, cn_number, executed_or_single, sentences, dataset_guide, dataset_rows, judgment_guide, judgment_id, segment
 from tests.test_criminal_service import synthetic, train_artifacts
 
 
@@ -68,6 +68,18 @@ class TestSegment(unittest.TestCase):
         self.paras = segment(FULL_TEXT)
         self.fns = [(p["function"], p["part"]) for p in self.paras]
 
+    def test_bracketed_or_missing_attachment_heading(self):
+        # 「【附件】：」標題，或沒有標題、直接接檢察官書類的標題行，都算附件
+        for heading in ("【附件】：\n", ""):
+            text = FULL_TEXT.replace("附件：\n", heading)
+            parts = {p["part"] for p in segment(text) if "罪嫌" in p["text"] or "陳小華訴請" in p["text"]}
+            self.assertEqual(parts, {"附件：起訴書"}, heading)
+
+    def test_court_mention_of_prosecutor_document_is_not_attachment(self):
+        # 法院本文提到「附件：…處刑書1份」不是書類本身的標題行
+        text = FULL_TEXT.replace("附件：\n臺灣臺北地方檢察署檢察官起訴書\n", "附件：臺灣臺北地方檢察署檢察官起訴書1份\n")
+        self.assertIsNone(next(p for p in segment(text) if "罪嫌" in p["text"])["part"])
+
     def test_sections_keep_original_order(self):
         order = []
         for fn, part in self.fns:
@@ -82,9 +94,7 @@ class TestSegment(unittest.TestCase):
         headings = {"主文", "事實及理由", "犯罪事實", "證據並所犯法條"}
         source = "".join(line for raw in FULL_TEXT.splitlines()
                          if (line := re.sub(r"\s", "", clean(raw))) not in headings)
-        source = source.replace("王大明", "被告").replace("被告被告", "被告")
-        for name in ("陳小華", "林美玉", "黃志明"):
-            source = source.replace(name, "【關係人】")
+        # 沒給被告名單時不遮名（不從內文猜名字）
         self.assertEqual(stored_text(self.paras), source)
 
     def test_glossary_spaces_removed_and_inline_numbers_not_split(self):
@@ -153,40 +163,164 @@ class TestHardWraps(unittest.TestCase):
                                ("evidence", "㈠被告於偵查"), ("court", "三、論罪科刑")])
 
 
+
+class TestStatuteItems(unittest.TestCase):
+    """引用法條的款次不是法院自己的段落編號，不切（v0.8c 抽查 9031、9206、9232）。"""
+
+    def split(self, text):
+        from retrieval.criminal_guides import _paragraphs
+        return [p[:8] for p in _paragraphs(text)]
+
+    def test_items_inside_quotes(self):
+        text = ("一、按修正前規定：「本條例所稱兒童或少年性剝削，指下列行為之一者：一、使兒童或少年為有對價之性交或猥褻行為。"
+                "二、利用兒童或少年從事坐檯陪酒。三、拍攝、製造、散布兒童或少年之性影像。」。二、經比較新舊法，修正後規定較有利於被告。")
+        self.assertEqual(self.split(text), ["一、按修正前規定", "二、經比較新舊法"])
+
+    def test_listed_items_without_quotes(self):
+        text = ("㈢按建築法第9條規定，本法所稱建造，係指下列行為：一、新建：為新建造之建築物者。二、增建：於原建築物增加其面積或高度者。"
+                "三、改建：將建築物之一部分拆除改造者。㈣經查，被告所為係屬增建。")
+        self.assertEqual(self.split(text), ["㈢按建築法第9條", "㈣經查，被告所為"])
+
+    def test_long_intro_and_court_heading_after_items(self):
+        text = ("㈣受2年以下有期徒刑、拘役或罰金之宣告，而有下列情形之一，認以暫不執行為適當者，得宣告2年以上5年以下之緩刑，"
+                "其期間自裁判確定之日起算：一、未曾因故意犯罪受有期徒刑以上刑之宣告者。二、前因故意犯罪受有期徒刑以上刑之宣告，"
+                "執行完畢或赦免後，5年以內未曾因故意犯罪受有期徒刑以上刑之宣告者。㈤查被告未曾受有期徒刑以上刑之宣告，爰宣告緩刑2年。")
+        self.assertEqual(self.split(text), ["㈣受2年以下有期", "㈤查被告未曾受有"])
+
+    def test_court_headings_still_split(self):
+        text = ("三、論罪科刑：㈠核被告所為，係犯刑法第320條第1項之竊盜罪。㈡爰審酌被告犯後坦承犯行等一切情狀，量處如主文所示之刑。"
+                "四、沒收：被告竊得之安全帽已發還，不予宣告沒收。")
+        self.assertEqual(self.split(text), ["三、論罪科刑：㈠", "㈡爰審酌被告犯後", "四、沒收：被告竊"])
+
+    def test_unclosed_quote_does_not_swallow_the_rest(self):
+        text = "一、被告辯稱：「我沒有偷" + "東西" * 350 + "。二、經查，被告所辯不足採。三、爰審酌被告犯後態度，量處如主文。"
+        self.assertEqual(self.split(text)[-2:], ["二、經查，被告所", "三、爰審酌被告犯"])
+
+
+class TestLongEvidenceList(unittest.TestCase):
+    """超過 max_len 的證據清單不在括號裡切（v0.11c 抽查 EV 9133、9165）。"""
+
+    def test_cut_outside_brackets(self):
+        from retrieval.criminal_guides import _paragraphs
+        text = ("上開犯罪事實，業據被告坦承不諱，並有刑案現場照片" + "、勘察報告" * 80
+                + "（106年度相字第442號卷第57至59頁背面，106年度偵字第14191號卷一第26頁）"
+                + "、監視器畫面截圖17張" + "、鑑定書" * 60 + "在卷可稽，足認被告之自白與事實相符。")
+        parts = _paragraphs(text)
+        self.assertGreater(len(parts), 1)
+        for p in parts:
+            self.assertEqual(p.count("（"), p.count("）"), p[:30])      # 每段的括號都完整
+            self.assertLessEqual(len(p), 600)
+        self.assertEqual("".join(parts), text)
+
+
+
+class TestLongQuotedTestimony(unittest.TestCase):
+    """v0.13c：長段落不在「」『』引號裡切（v0.12c 抽查 EXP 9164 從「」⋯⋯」開始）。"""
+
+    def test_prefers_cut_outside_quotes(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 250 + "。" + "被告供稱：「" + "乙" * 100 + "。" + "丙" * 300 + "」等語。" + "丁" * 200
+        cut = _cut_at(text, 600)
+        self.assertEqual(text[cut - 1], "。")
+        self.assertTrue(text[cut:].startswith("被告供稱：「"))
+
+    def test_long_quote_falls_back_to_v012c(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 100 + "被告供稱：「" + ("乙" * 90 + "。") * 10 + "」"      # 引號本身超過 600 字
+        cut = _cut_at(text, 600)
+        self.assertEqual(text[cut - 1], "。")
+        self.assertGreater(cut, 200)
+
+    def test_unclosed_quote_does_not_block_cutting(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 250 + "，證人稱「" + ("乙" * 50 + "。") * 10                # 原文漏了「」」
+        self.assertIn(text[_cut_at(text, 600) - 1], "。，")
+
+    def test_parentheses_rule_kept(self):
+        from retrieval.criminal_guides import _cut_at
+        text = "甲" * 300 + "。" + "（偵字第1號卷第2頁，偵字第3號卷第4頁" + "乙" * 300 + "）"
+        self.assertEqual(_cut_at(text, 600), 301)
+
+    def test_no_paragraph_starts_with_closing_quote(self):
+        from retrieval.criminal_guides import _paragraphs
+        text = ("甲" * 200 + "。" + "被告於本院供稱：「" + ("乙" * 60 + "。") * 4 + "」等語，" + "丙" * 150 + "。") * 3
+        parts = _paragraphs(text, max_len=600)
+        self.assertEqual("".join(parts), text)
+        for part in parts:
+            self.assertFalse(part.startswith(("」", "』")), part[:20])
+            self.assertLessEqual(len(part), 600)
+
+class TestSentences(unittest.TestCase):
+    def verdict(self, text):
+        return sentences([{"function": "verdict", "text": text, "part": None}])
+
+    def test_single_offence_has_no_executed_sentence(self):
+        self.assertEqual(self.verdict("被告犯恐嚇公眾罪，處有期徒刑貳月，如易科罰金，以新臺幣壹仟元折算壹日。"),
+                         {"declared": ["有期徒刑 2 月"], "executed": None})
+
+    def test_several_offences_and_executed_sentence(self):
+        got = self.verdict("被告犯轉讓禁藥罪，累犯，處有期徒刑肆月；又犯轉讓禁藥罪，累犯，處有期徒刑伍月。應執行有期徒刑柒月。")
+        self.assertEqual(got, {"declared": ["有期徒刑 4 月", "有期徒刑 5 月"], "executed": "有期徒刑 7 月"})
+
+    def test_same_sentence_for_each_count(self):
+        got = self.verdict("被告犯販賣第二級毒品罪，共陸罪，均累犯，各處有期徒刑拾年貳月。應執行有期徒刑拾壹年。")
+        self.assertEqual(got, {"declared": ["有期徒刑 10 年 2 月（共 6 罪，各）"], "executed": "有期徒刑 11 年"})
+
+    def test_fines_exemption_and_numerals(self):
+        self.assertEqual(self.verdict("被告犯公然侮辱罪，科罰金新臺幣伍仟元，如易服勞役，以新臺幣壹仟元折算壹日。")["declared"], ["罰金 5,000 元"])
+        self.assertEqual(self.verdict("被告犯毀損他人物品罪，免刑。")["declared"], ["免刑"])
+        self.assertEqual(self.verdict("被告犯詐欺罪，處有期徒刑叄年拾月，併科罰金新臺幣６千元。")["declared"], ["有期徒刑 3 年 10 月，併科罰金 6,000 元"])
+        self.assertEqual(cn_number("壹佰貳拾"), 120)
+        self.assertEqual(cn_number("兩萬伍仟"), 25000)
+
+    def test_messy_verdict_wording(self):
+        self.assertEqual(self.verdict("被告犯誹謗罪，共貳罪，分別處拘役貳拾日、伍拾日。應執行拘役陸拾日。"),
+                         {"declared": ["拘役 20 日", "拘役 50 日"], "executed": "拘役 60 日"})
+        got = self.verdict("被告販賣第三級毒品，處有期徒刑參年捌月。又製造第三級毒品，處有期徒刑肆年。所處有期徒刑部分，應執行有期徒刑陸年陸月。")
+        self.assertEqual(got, {"declared": ["有期徒刑 3 年 8 月", "有期徒刑 4 年"], "executed": "有期徒刑 6 年 6 月"})
+        self.assertEqual(self.verdict("被告有配偶而與人通姦，處有期徒刑貳月又拾伍日。")["declared"], ["有期徒刑 2 月 15 日"])
+        self.assertEqual(self.verdict("被告犯持有手槍罪，處有期徒刑1年7月，併科罰金新臺幣（下同）5萬元。")["declared"], ["有期徒刑 1 年 7 月，併科罰金 50,000 元"])
+        self.assertEqual(self.verdict("被告犯詐欺罪，處有期徒刑貮年参月併科罰金新臺幣玖萬元。")["declared"], ["有期徒刑 2 年 3 月，併科罰金 90,000 元"])
+        self.assertEqual(self.verdict("被告犯竊盜罪，處有期徒刑貳月扣案如附表所示之物均沒收之。")["declared"], ["有期徒刑 2 月"])
+
+    def test_executed_or_single(self):
+        """應執行刑欄：有應執行刑用它；一罪時用那一罪的宣告刑；數罪沒定應執行刑或刑在附表時留空。"""
+        self.assertEqual(executed_or_single({"declared": ["有期徒刑 4 月", "有期徒刑 5 月"], "executed": "有期徒刑 7 月"}), "有期徒刑 7 月")
+        self.assertEqual(executed_or_single({"declared": ["拘役 30 日"], "executed": None}), "拘役 30 日")
+        self.assertIsNone(executed_or_single({"declared": ["有期徒刑 4 月", "有期徒刑 5 月"], "executed": None}))
+        self.assertIsNone(executed_or_single({"declared": ["有期徒刑 1 年（共 3 罪，各）"], "executed": None}))
+        self.assertIsNone(executed_or_single({"declared": ["如附表所示之刑"], "executed": None}))
+        self.assertIsNone(executed_or_single({"declared": [], "executed": None}))
+
+    def test_attachment_verdict_is_ignored(self):
+        got = sentences([{"function": "verdict", "text": "被告處有期徒刑貳月。", "part": "附件：起訴書"}])
+        self.assertEqual(got, {"declared": [], "executed": None})
+
+
 class TestMasking(unittest.TestCase):
-    def test_defendant_role_names_and_listed_names(self):
+    def test_only_given_defendant_names_are_masked(self):
+        # 只遮當事人欄位的被告；被害人、證人沒有欄位，不猜（owner 接受的取捨）
         guide = judgment_guide({"full_text": FULL_TEXT, "judgment_date": "2020-05-29", "defendant": "王大明"})
         text = json.dumps(guide, ensure_ascii=False)
-        for name in ("王大明", "陳小華", "林美玉", "黃志明"):
-            self.assertNotIn(name, text)
-        self.assertIn("告訴人【關係人】", text)
-        self.assertIn("證人【關係人】、【關係人】", text)
+        self.assertNotIn("王大明", text)
+        for name in ("陳小華", "林美玉", "黃志明"):
+            self.assertIn(name, text)
+        self.assertNotIn("【關係人】", text)
         self.assertNotIn("被告被告", text)
         self.assertEqual(guide["source"], "judgment")
 
-    def test_full_text_masks_officers_lists_citations_and_repeated_names(self):
-        raw = """被 告 王大明
-主 文
-王大明處拘役十日。
-事實及理由
-一、會長周連福與董事長王永慶協商，更換會長為丁春樹。
-共犯丁春樹（見偵卷第52頁）、林清
-分（見偵卷第42頁）、徐名汯（另案處分）等人到場。
-【被告】、黃萬泰、林億誠、林樹等人駕車。
-證人【關係人】、周信宏、許董養於現場目睹。
-二、周連福、王永慶、丁春樹、林清分、徐名汯再次到場。
-三、刑法第185條規定損壞道路致生危險者，處五年以下有期徒刑。
-中華民國105年1月27日
-法 官 蔡鎮宇
-書記官 黃嫀文
-"""
-        text = "\n".join(p["text"] for p in segment(raw))
-        for name in ("王大明", "周連福", "王永慶", "丁春樹", "林清分", "徐名汯", "黃萬泰", "林億誠", "林樹", "周信宏", "許董養", "蔡鎮宇", "黃嫀文"):
-            self.assertNotIn(name, text)
-        self.assertNotIn("林清\n分", text)
-        self.assertIn("刑法第185條規定損壞道路致生危險者，處五年以下有期徒刑。", text)
-        self.assertIn("（見偵卷第52頁）", text)
-        self.assertIn("書記官【關係人】", text)
+    def test_common_words_after_roles_are_not_names(self):
+        # 以前「被告＋姓氏字」「證人＋姓氏字」會把「施用海」「周遭」當成名字，整篇都換掉
+        lines = ["被告施用海洛因1次。", "證人施用毒品後到庭。", "被告施用第二級毒品甲基安非他命。",
+                 "被告周遭並無他人。", "被告嚴重違反義務。", "經告知被告簡式審判程序之旨。"]
+        text = "\n".join(p["text"] for p in segment("主 文\n被告犯施用第一級毒品罪。\n犯罪事實\n" + "\n".join(lines)))
+        for line in lines:
+            self.assertIn(line, text)
+
+    def test_defendant_name_split_by_line_wrap(self):
+        out = "".join(p["text"] for p in segment("犯罪事實\n陳小\n華於民國109年竊取財物。", ["陳小華"]))
+        self.assertNotIn("陳小", out)
+        self.assertIn("被告於民國109年", out)
 
 
 class TestBuild(unittest.TestCase):

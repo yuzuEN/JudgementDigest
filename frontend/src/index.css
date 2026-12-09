@@ -6,9 +6,22 @@
  * CasEY 設計 tokens（來源：docs/design/casey/tokens.css）。
  * 規則：不寫死色碼、不用 Tailwind 預設的 red-/green- 色階；結果顏色只用靛藍、淺藍、沙灰斜線，一律附文字。
  * 遮名只用橘色（mask），示例資料只用紫灰色（sample），這兩種顏色不要用在別處。
+ * 需要使用者再確認的提醒（AI 整理後多出的數字）用琥珀色（warn），比遮名的橘偏黃、偏淡。
  * 夜間模式跟著系統（theme.ts 會在 <html> 加上 .dark）。
  */
 @custom-variant dark (&:is(.dark *));
+/* 手機（螢幕寬 < 640px）：只在螢幕上生效，列印（PDF）不會套用，窄紙張也一樣 */
+@custom-variant phone (@media screen and (width < 40rem));
+
+/*
+ * 字級 token：說明文字（hint）、關卡／分頁標題（title）、頁面大標（display）。
+ * 不用 inline，utility 才會讀 CSS 變數，手機上（下面的 @media）可以整批縮小。
+ */
+@theme {
+  --text-hint: 15px;
+  --text-title: 22px;
+  --text-display: 26px;
+}
 
 @theme inline {
   --font-sans: "Noto Sans TC", system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
@@ -34,6 +47,7 @@
 
   /* CasEY：文字層級、連結 */
   --color-ink-3: var(--ink-3);
+  --color-ink-faint: var(--ink-faint);
   --color-link: var(--link);
   --color-brand-hover: var(--brand-hover);
 
@@ -54,6 +68,9 @@
   --color-sample: var(--sample-bg);
   --color-sample-fg: var(--sample-fg);
   --color-sample-line: var(--sample-line);
+  --color-warn: var(--warn-bg);
+  --color-warn-fg: var(--warn-fg);
+  --color-warn-line: var(--warn-line);
   --color-info: var(--info-bg);
   --color-info-line: var(--info-line);
 
@@ -98,6 +115,7 @@
   --radius: 0.75rem;
 
   --ink-3: #5E6872;
+  --ink-faint: #787062;              /* 和長條底色同一色系、淡一點的字（證據對照「你沒有提到」）；對比 ≥ 4.5:1 */
   --link: #14566B;
   --brand-hover: #144A5A;
 
@@ -114,6 +132,7 @@
   --mask-bg: #FFE0BA;  --mask-fg: #7A3200;  --mask-line: #E27D12;
   --sample-bg: #ECE8F7; --sample-fg: #362E63; --sample-line: #A99FD6;
   --info-bg: #EAF1F5;  --info-line: #AFC6D2;
+  --warn-bg: #FDF3DD;  --warn-fg: #6B4508;  --warn-line: #D99A2B;
 
   --passage-claim: #E2EAF8;
   --passage-defense: #EEE5F4;
@@ -149,17 +168,19 @@
     --ring: #8CCBDD;
 
     --ink-3: #9AA4AD;
+    --ink-faint: #958E82;
     --link: #9AD3E3;
     --brand-hover: #A8D9E7;
 
     --outcome-full: #9DB2EE;  --outcome-full-fg: #0F1C3D;
-    --outcome-part: #5FA9C0;  --outcome-part-bg: #1B3944;  --outcome-part-fg: #B5E0EE;
+    --outcome-part: #357F98;  --outcome-part-bg: #1B3944;  --outcome-part-fg: #B5E0EE;
     --outcome-lose-line: #8A8573; --outcome-lose-bg: #29271F; --outcome-lose-fg: #D9D4C2;
-    --outcome-lose-pattern: repeating-linear-gradient(45deg, #6E6958 0 4px, #2C2A22 4px 8px);
+    --outcome-lose-pattern: repeating-linear-gradient(45deg, #A89E82 0 4px, #2C2A22 4px 8px);
 
     --mask-bg: #4C2C0C;  --mask-fg: #FFCB94;  --mask-line: #E8913A;
     --sample-bg: #26233F; --sample-fg: #DAD5FF; --sample-line: #6C63A8;
     --info-bg: #162630;  --info-line: #35505E;
+    --warn-bg: #3A2C10;  --warn-fg: #F6D69A;  --warn-line: #C9902E;
 
     --passage-claim: #1D2B47; --passage-defense: #2E2442; --passage-issue: #3A3220;
     --passage-evidence: #173229; --passage-court: #182027;
@@ -181,6 +202,7 @@
     @apply bg-background text-foreground antialiased;
     font-size: 16px;
     line-height: 1.75;                 /* 中文內文行高，別改成 1.5 以下 */
+    overflow-wrap: break-word;         /* 長網址、長數字不會撐破手機版面 */
   }
   :focus-visible {
     outline: 3px solid var(--ring);
@@ -193,6 +215,93 @@
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
+  }
+}
+
+/* 頁面左右內距：手機 16px、平板以上 24px；橫拿 iPhone 時避開瀏海（viewport-fit=cover） */
+@utility px-page {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+  @media (width >= 40rem) {
+    padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
+  }
+}
+
+/*
+ * 手機字級：正文 15、說明 14、標題縮小，讓一個畫面放得下更多內容。
+ * 只在螢幕上（列印照原本大小）；輸入框另外鎖 16px（小於 16px，iPhone 點下去會自動放大畫面）。
+ */
+@media screen and (width < 40rem) {
+  :root {
+    --text-base: 15px;
+    --text-lg: 16px;
+    --text-xl: 18px;
+    --text-hint: 14px;
+    --text-title: 20px;
+    --text-display: 22px;
+  }
+  body {
+    font-size: 15px;
+  }
+}
+
+/*
+ * 相似判決表格：手機上每一列改排成一張卡片（同一份 DOM，列印仍是有表頭的表格）。
+ * 不放在 @layer 裡，才蓋得過 min-w-[680px]、whitespace-nowrap、text-right 這些 utility；
+ * .screen-hidden（只看勝訴的篩選）用 !important，照樣隱藏。
+ * 欄名用 ::before 顯示（td 的 data-label），不加進文字內容。
+ */
+@media screen and (width < 40rem) {
+  table.table-stack {
+    display: block;
+    min-width: 0;
+  }
+  table.table-stack > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  table.table-stack > tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  table.table-stack > tbody > tr {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 2px solid var(--input);
+    border-radius: 14px;
+    padding: 14px 16px;
+  }
+  table.table-stack > tbody > tr:hover {
+    background: transparent;
+  }
+  table.table-stack > tbody > tr > td {
+    display: block;
+    padding: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  table.table-stack > tbody > tr > td[data-label] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+  }
+  /* 欄名後面直接接內容（約 6px），不對齊成一欄 */
+  table.table-stack > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--muted-foreground);
+  }
+  table.table-stack > tbody > tr > td > [data-slot="button"] {
+    width: 100%;
   }
 }
 

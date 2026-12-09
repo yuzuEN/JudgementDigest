@@ -17,10 +17,24 @@ describe("首頁", () => {
     expect(starts.length).toBeGreaterThan(0);
     starts.forEach((a) => expect(a).toHaveAttribute("href", "/start"));
     expect(screen.getByRole("heading", { name: "結果的使用限制" })).toBeInTheDocument();
-    expect(screen.getByLabelText("結果預覽（示例）")).toHaveTextContent("示例");
-    // 角色說明只在首頁和關卡 1：不是律師或法官
-    expect(screen.getByRole("region", { name: "CasEY 角色說明" })).toHaveTextContent("不是律師或法官");
+    expect(screen.getByLabelText("民事查詢結果範例（示例）")).toHaveTextContent("一部勝訴 10 件");
+    const criminal = screen.getByLabelText("刑事查詢結果範例（示例）");
+    expect(criminal).toHaveTextContent("示例");
+    expect(criminal).toHaveTextContent("最接近罪名竊盜罪（刑法第 320 條）預測刑度");
+    expect(criminal).toHaveTextContent("30 件相似案件中，有 18 件落在這個範圍");
+    expect(criminal).not.toHaveTextContent("比對 30 件相似判決");
+    expect(screen.getByLabelText("民事查詢結果範例（示例）")).toHaveTextContent("30 件相似案件中，有 25 件落在這個範圍");
+    // 首頁不放「不是律師或法官」的角色補充（只留關卡 1）
+    expect(screen.getByRole("region", { name: "CasEY 角色說明" })).not.toHaveTextContent("不是律師或法官");
     expect(screen.queryByRole("navigation", { name: "進度" })).not.toBeInTheDocument();
+  });
+
+  it("頁底的按鈕回到最上方", async () => {
+    const scrollTo = vi.fn();
+    window.scrollTo = scrollTo as unknown as typeof window.scrollTo;
+    renderApp("/");
+    await userEvent.setup().click(screen.getByRole("button", { name: "回到最上方" }));
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 0 }));
   });
 });
 
@@ -47,6 +61,7 @@ describe("描述案情（關卡 1–3）", () => {
     expect(screen.queryByRole("heading", { name: /第 1 關/ })).not.toBeInTheDocument();
     expect(current()).toHaveTextContent("案情");
     // 刑事不選糾紛類型，改顯示怎麼寫
+    expect(screen.getByText(/辯解先不用寫/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "刑事案件怎麼寫" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /糾紛類型/ })).not.toBeInTheDocument();
     // 角色說明只在關卡 1
@@ -61,7 +76,7 @@ describe("描述案情（關卡 1–3）", () => {
     await user.type(screen.getByLabelText("事情經過"), "今年7月在路口被汽車撞");
     expect(next).toBeDisabled();
     expect(screen.getByText("案情至少要 30 字。")).toBeInTheDocument();
-    expect(screen.getByText(/再多寫一點：至少 30 字/)).toBeInTheDocument();
+    expect(screen.getByText(`還需 ${30 - "今年7月在路口被汽車撞".length} 字`)).toBeInTheDocument();
     expect(screen.getByText("時間").closest("li")).toHaveTextContent("已寫到");
     expect(screen.getByText("損失（金額或傷勢）").closest("li")).toHaveTextContent("還沒寫到");
 
@@ -77,7 +92,7 @@ describe("描述案情（關卡 1–3）", () => {
     renderApp("/start?stage=2");
     const traffic = await screen.findByRole("button", { name: "侵權：交通事故" });
     const help = screen.getByRole("complementary", { name: "已選類型的說明" });
-    expect(help).toHaveTextContent("還沒選");
+    expect(help).toHaveTextContent("尚未選擇");
     await user.click(traffic);
     expect(traffic).toHaveAttribute("aria-pressed", "true");
     expect(help).toHaveTextContent("因車禍造成受傷或財物損失");
@@ -116,23 +131,35 @@ describe("描述案情（關卡 1–3）", () => {
     expect(screen.queryByText("勞動", { selector: "summary span" })).not.toBeInTheDocument();
   });
 
-  it("金額告訴使用者讀成多少，看不懂就擋下一章", async () => {
+  it("金額告訴使用者讀成多少，看不懂就擋下一關", async () => {
     mockApi({ "GET /meta/options": () => OPTIONS });
     const user = userEvent.setup();
     renderApp("/start?stage=3", { text: TRAFFIC });
+    const next = screen.getByRole("button", { name: "下一關" });
+    expect(screen.getByText("未填入時，結果僅會顯示求償比例")).toBeInTheDocument();
+    // 一進來就是輸入框，旁邊只有「不確定」
     const amount = screen.getByLabelText("想請求的金額");
-    const next = screen.getByRole("button", { name: "下一章：確認內容" });
-    expect(screen.getByText(/沒填也可以/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "自訂" })).not.toBeInTheDocument();
     await user.type(amount, "64萬8千");
-    expect(screen.getByText("我讀成：648,000 元")).toBeInTheDocument();
+    expect(document.getElementById("amount-status")).toHaveTextContent(/^648,000 元$/);
     await user.clear(amount);
     await user.type(amount, "五十萬");
     expect(screen.getByText(/看不懂這個金額/)).toBeInTheDocument();
     expect(next).toBeDisabled();
     expect(screen.getByText("金額格式不對，請修改。")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "50 萬" }));
-    expect(screen.getByText("我讀成：500,000 元")).toBeInTheDocument();
+    await user.clear(amount);
+    await user.type(amount, "50萬");
+    expect(document.getElementById("amount-status")).toHaveTextContent(/^500,000 元$/);
     expect(next).toBeEnabled();
+    // 「不確定」清空金額；再打字就取消
+    const unsure = screen.getByRole("button", { name: "不確定" });
+    await user.click(unsure);
+    expect(unsure).toHaveAttribute("aria-pressed", "true");
+    expect(amount).toHaveValue("");
+    expect(screen.getByText("未填入時，結果僅會顯示求償比例")).toBeInTheDocument();
+    await user.type(amount, "3萬");
+    expect(unsure).toHaveAttribute("aria-pressed", "false");
+    await user.clear(amount);
 
     // 法院可以不選，選項從 API 來
     await user.click(screen.getByLabelText(/打算在哪個法院/));
@@ -155,7 +182,7 @@ describe("描述案情（關卡 1–3）", () => {
     const slot = screen.getByRole("button", { name: "驗傷單、診斷證明" });
     await user.click(slot);
     expect(slot).toHaveAttribute("aria-pressed", "true");
-    await user.click(screen.getByRole("button", { name: "下一章：確認內容" }));
+    await user.click(screen.getByRole("button", { name: "下一關" }));
     expect(await screen.findByText(/被告有沒有請辯護律師：有/)).toBeInTheDocument();
     expect(screen.getByText(/手上的證據：驗傷單、診斷證明/)).toBeInTheDocument();
   });
@@ -245,7 +272,7 @@ describe("第 6 關：整理成判決書的寫法", () => {
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, at6, { text: "他打我", caseType: "criminal" });
     await user.click(await screen.findByRole("button", { name: BUTTON }));
-    expect(await screen.findByText(/這段只用來推估罪名與刑期/)).toBeInTheDocument();
+    expect(await screen.findByText(/被告、被害人與「敘述者」是否對應正確/)).toBeInTheDocument();
     expect(sent[0]).toMatchObject({ case_type: "criminal" });
   });
 
@@ -268,7 +295,7 @@ describe("第 6 關：整理成判決書的寫法", () => {
     renderApp(at6, { text: "他欠我錢", names: ["王小明"] });
     await user.click(await screen.findByRole("button", { name: BUTTON }));
     const box = await screen.findByLabelText("整理後的寫法（可以直接修改）");
-    expect(screen.getByRole("radio", { name: "使用整理後的寫法" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "整理後的寫法" })).toBeChecked();
     await user.clear(box);
     await user.type(box, "原告王小明主張被告未還款");
     await user.click(screen.getByRole("button", { name: "看參考結果" }));
@@ -276,15 +303,29 @@ describe("第 6 關：整理成判決書的寫法", () => {
     expect(calls.find((c) => c.key === "POST /civil/report")!.body).toMatchObject({ search_text: "原告【姓名】主張被告未還款" });
   });
 
-  it("選「改用我的原文」就不用整理的文字", async () => {
+  it("選「我的原文」就不用整理的文字", async () => {
     const { calls } = setup(llm, { "POST /civil/report": () => CIVIL_REPORT });
     const user = userEvent.setup();
     renderApp(at6, { text: "他欠我錢" });
     await user.click(await screen.findByRole("button", { name: BUTTON }));
-    await user.click(await screen.findByRole("radio", { name: "改用我的原文" }));
+    await user.click(await screen.findByRole("radio", { name: "我的原文" }));
     await user.click(screen.getByRole("button", { name: "看參考結果" }));
     await screen.findByText("62%");
     expect(calls.find((c) => c.key === "POST /civil/report")!.body).toMatchObject({ search_text: null });
+  });
+
+  it("切到「我的原文」時文字框換成原文，切回來整理的內容還在", async () => {
+    setup(llm);
+    const user = userEvent.setup();
+    renderAt("/confirm", <Confirm />, at6, { text: "他欠我錢" });
+    await user.click(await screen.findByRole("button", { name: BUTTON }));
+    expect(await screen.findByLabelText("整理後的寫法（可以直接修改）")).toHaveValue("原告主張被告未還款。");
+    await user.click(screen.getByRole("radio", { name: "我的原文" }));
+    expect(screen.getByLabelText("我的原文（遮名後）")).toHaveValue("他欠我錢");
+    expect(screen.getByLabelText("我的原文（遮名後）")).toHaveAttribute("readonly");
+    expect(screen.queryByLabelText("整理後的寫法（可以直接修改）")).toBeNull();
+    await user.click(screen.getByRole("radio", { name: "整理後的寫法" }));
+    expect(screen.getByLabelText("整理後的寫法（可以直接修改）")).toHaveValue("原告主張被告未還款。");
   });
 
   it("提醒描述裡沒有的數字；沒有時說明都對得上", async () => {
@@ -331,16 +372,16 @@ describe("第 6 關：整理成判決書的寫法", () => {
     expect(screen.queryByLabelText("整理後的寫法（可以直接修改）")).not.toBeInTheDocument();
   });
 
-  it("有敏感個資時，整理前要先同意；不同意就用原本的描述", async () => {
+  it("有敏感個資時，勾選同意才能整理；不勾也能直接看結果（用原本的描述）", async () => {
     const { sent } = setup(llm);
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, at6, { text: "我骨折住院，對方不賠" });
     const button = await screen.findByRole("button", { name: BUTTON });
     expect(button).toBeDisabled();
-    await user.click(screen.getByRole("radio", { name: "不同意，不用 AI" }));
-    expect(screen.getByText(/這次不用 AI，會用你原本的描述/)).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /不同意/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/不想用 AI 的話不用勾，直接看參考結果，會用你原本的描述/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "看參考結果" })).toBeEnabled();
-    await user.click(screen.getByRole("radio", { name: "我同意傳給 AI" }));
+    await user.click(screen.getByRole("checkbox", { name: "我同意傳給 AI" }));
     await user.click(screen.getByRole("button", { name: BUTTON }));
     await screen.findByLabelText("整理後的寫法（可以直接修改）");
     expect(sent).toHaveLength(1);
@@ -349,7 +390,7 @@ describe("第 6 關：整理成判決書的寫法", () => {
   it("結果頁送出確認過的文字", async () => {
     const { calls } = mockApi({ "POST /civil/report": () => CIVIL_REPORT });
     renderAt("/result/civil", <CivilResult />, "/result/civil", { text: "內容", maskedText: "內容", searchText: "原告主張" });
-    expect(await screen.findByText(/用你確認過的整理文字搜尋。/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "這次比對用的描述（整理後的寫法）" })).toBeInTheDocument();
     expect(calls[0].body).toMatchObject({ text: "內容", search_text: "原告主張" });
   });
 });
@@ -378,14 +419,38 @@ describe("結果頁的民事、刑事切換", () => {
     expect(calls.map((c) => c.key)).not.toContain("POST /civil/report");
   });
 
-  it("不確定時可以切到刑事，並說明兩邊都看", async () => {
-    mockApi({ "POST /civil/report": () => CIVIL_REPORT });
+  it("不確定時同一頁上面是民事、下面是刑事，不用切換", async () => {
+    mockApi({ "POST /civil/report": () => CIVIL_REPORT, "POST /criminal/predict": () => CRIMINAL_REPORT });
     renderAt("/result/civil", <CivilResult />, "/result/civil", { ...intake, caseType: "unsure" });
-    await screen.findByText("62%");
-    const nav = screen.getByRole("navigation", { name: "結果類型" });
-    expect(within(nav).getByRole("link", { name: "刑事" })).toHaveAttribute("href", "/result/criminal");
-    expect(within(nav).getByText("民事")).toHaveAttribute("aria-current", "page");
-    expect(nav).toHaveTextContent("你選了「不確定」，可切換查看民事與刑事結果。");
+    const civil = await screen.findByRole("heading", { level: 2, name: /^民事參考結果/ });
+    const criminal = await screen.findByRole("heading", { level: 2, name: "刑事參考結果" });
+    expect(civil.compareDocumentPosition(criminal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "結果類型" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "可能的罪名" })).toBeInTheDocument();
+    // 每一區的分頁列最右邊都有下載 PDF
+    expect(screen.getAllByRole("button", { name: "下載 PDF" })).toHaveLength(2);
+  });
+
+  it("不確定選原告（預設）時，提醒真正的被告回第 1 關改", async () => {
+    mockApi({ "POST /civil/report": () => CIVIL_REPORT, "POST /criminal/predict": () => CRIMINAL_REPORT });
+    renderAt("/result/civil", <CivilResult />, "/result/civil", { ...intake, caseType: "unsure" });
+    expect(await screen.findByText("勝訴機率（勝訴或一部勝訴）")).toBeInTheDocument();
+    expect(screen.getByText(/這就變成對方贏的機率/)).toBeInTheDocument();
+    expect(screen.queryByText(/這裡假設對方指控的事都成立/)).not.toBeInTheDocument();
+  });
+
+  it("選民事原告時，不出現回第 1 關改被告的提醒", async () => {
+    mockApi({ "POST /civil/report": () => CIVIL_REPORT });
+    renderAt("/result/civil", <CivilResult />, "/result/civil", { ...intake, caseType: "civil" });
+    expect(await screen.findByText("62%")).toBeInTheDocument();
+    expect(screen.queryByText(/這就變成對方贏的機率/)).not.toBeInTheDocument();
+  });
+
+  it("不確定時開刑事網址，會到合併頁", async () => {
+    mockApi({ "POST /civil/report": () => CIVIL_REPORT, "POST /criminal/predict": () => CRIMINAL_REPORT });
+    renderApp("/result/criminal?tab=cases", { ...intake, caseType: "unsure" });
+    expect(await screen.findByRole("heading", { level: 2, name: "刑事參考結果" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: /^民事參考結果/ })).toBeInTheDocument();
   });
 
   it("選民事時，直接開刑事網址會回到民事，也不查刑事", async () => {
@@ -461,6 +526,29 @@ describe("說明與知識", () => {
     expect(window.location.hash).toBe("#terms");
   });
 
+  it("資料使用說明在說明頁，目錄也連得到", () => {
+    renderApp("/guide");
+    const section = screen.getByRole("region", { name: "你的資料怎麼使用？" });
+    expect(section).toHaveTextContent("蒐集者：本專題團隊");
+    expect(section).toHaveTextContent("AI 服務不拿你的資料訓練模型");
+    const toc = screen.getByRole("navigation", { name: "本頁目錄" });
+    expect(within(toc).getByRole("link", { name: "資料使用說明" })).toHaveAttribute("href", "#privacy");
+  });
+
+  it("手機上的目錄可以展開、點了某一段就收起來", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const user = userEvent.setup();
+    renderApp("/guide");
+    const toc = screen.getByRole("navigation", { name: "本頁目錄" });
+    const toggle = within(toc).getByRole("button", { name: "目錄" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-controls", "guide-toc");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await user.click(within(toc).getByRole("link", { name: "常見名詞" }));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
 });
 
 describe("第 4 關：確認遮名與敏感資料", () => {
@@ -472,7 +560,7 @@ describe("第 4 關：確認遮名與敏感資料", () => {
     renderAt("/confirm", <Confirm />, "/confirm", { text: "王小明撞到我，他的電話0912345678" });
     expect(await screen.findByRole("heading", { name: /第 4 關/ })).toBeInTheDocument();
     expect(await screen.findByText("【電話】")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("還有要遮的名字嗎？"), "王小明");
+    await user.type(screen.getByLabelText("有沒遮到的名稱嗎？"), "王小明");
     await user.click(screen.getByRole("button", { name: "加入" }));
     await waitFor(() => expect(screen.getAllByText("【姓名】").length).toBeGreaterThan(0));
     await user.click(screen.getByRole("button", { name: "不遮「王小明」" }));
@@ -484,7 +572,7 @@ describe("第 4 關：確認遮名與敏感資料", () => {
     rulesApi();
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, "/confirm", { text: "阿明說王打他" });
-    await user.type(await screen.findByLabelText("還有要遮的名字嗎？"), "王");
+    await user.type(await screen.findByLabelText("有沒遮到的名稱嗎？"), "王");
     await user.click(screen.getByRole("button", { name: "加入" }));
     expect(await screen.findByRole("button", { name: "不遮「王」" })).toBeInTheDocument();
     expect(screen.getByText("【姓名】")).toBeInTheDocument();
@@ -494,7 +582,7 @@ describe("第 4 關：確認遮名與敏感資料", () => {
     const { calls } = rulesApi();
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, "/confirm", { text: "王小明撞到我，他的電話0912345678" });
-    await user.type(await screen.findByLabelText("還有要遮的名字嗎？"), "王小明");
+    await user.type(await screen.findByLabelText("有沒遮到的名稱嗎？"), "王小明");
     await user.click(screen.getByRole("button", { name: "加入" }));
     await screen.findAllByText("【姓名】");
     const sent = JSON.stringify(calls);
@@ -526,15 +614,15 @@ describe("第 4 關：確認遮名與敏感資料", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "看參考結果" })).toBeEnabled());
   });
 
-  it("回上一章是第 3 關", async () => {
+  it("第 4 關的上一關是第 3 關", async () => {
     rulesApi();
     renderAt("/confirm", <Confirm />, "/confirm", { text: "朋友借錢沒還" });
-    expect(await screen.findByRole("link", { name: "回上一章" })).toHaveAttribute("href", "/start?stage=3");
+    expect(await screen.findByRole("link", { name: "上一關" })).toHaveAttribute("href", "/start?stage=3");
   });
 });
 
 describe("第 5 關：補充細節", () => {
-  const AI_TAB = "請 AI 幫我看還缺什麼";
+  const AI_TAB = "AI 提問";
   const SEND = "傳給 AI，開始提問";
   type Body = { text: string; allow_llm: boolean };
   const setup = (reply: (b: Body) => unknown) => {
@@ -546,14 +634,14 @@ describe("第 5 關：補充細節", () => {
   const aiReply = { questions: [{ id: "llm1", text: "對方怎麼說？", why: "爭點" }], source: "llm", llm_available: true };
   const at5 = "/confirm?stage=5";
   const openAi = async (user: ReturnType<typeof userEvent.setup>) => {
-    await user.click(await screen.findByRole("tab", { name: AI_TAB }));
+    await user.click(await screen.findByRole("button", { name: AI_TAB }));
     return screen.getByRole("button", { name: SEND });
   };
 
   it("打開頁面時不會把內容傳給 LLM", async () => {
     const sent = setup(() => rulesReply);
     renderAt("/confirm", <Confirm />, at5, { text: "王小明的電話是0912345678" });
-    await screen.findByRole("tab", { name: AI_TAB });
+    await screen.findByRole("button", { name: AI_TAB });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ allow_llm: false, text: "" });
   });
@@ -562,8 +650,8 @@ describe("第 5 關：補充細節", () => {
     setup(() => ({ ...rulesReply, llm_available: false }));
     renderAt("/confirm", <Confirm />, at5, { text: "內容" });
     expect(await screen.findByLabelText("什麼時候發生的？")).toBeInTheDocument();
-    expect(screen.getByText("為什麼要問：時效")).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: AI_TAB })).not.toBeInTheDocument();
+    expect(screen.getByText("時效")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: AI_TAB })).not.toBeInTheDocument();
     expect(screen.queryByText(/付費 API/)).not.toBeInTheDocument();
   });
 
@@ -577,11 +665,11 @@ describe("第 5 關：補充細節", () => {
     expect(screen.queryByText("問題f")).not.toBeInTheDocument();
   });
 
-  it("回答會加進送出的內容，按鈕從「略過」變成「下一關」", async () => {
+  it("回答會加進送出的內容；不管有沒有回答，按鈕都是「下一關」", async () => {
     setup(() => rulesReply);
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, at5, { text: "朋友借錢沒還" });
-    expect(screen.getByRole("button", { name: "略過，下一關" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "下一關" })).toBeInTheDocument();
     await user.type(await screen.findByLabelText("什麼時候發生的？"), "去年");
     expect(screen.getByRole("button", { name: "下一關" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "上一關" }));
@@ -596,7 +684,7 @@ describe("第 5 關：補充細節", () => {
     expect(sent.filter((b) => b.allow_llm)).toHaveLength(0);
     await user.click(send);
     expect(await screen.findByLabelText("對方怎麼說？")).toBeInTheDocument();
-    expect(screen.getByText(/由 AI 依你的案情產生/)).toBeInTheDocument();
+    expect(screen.queryByText(/由 AI 依你的案情產生/)).not.toBeInTheDocument();
     const toLlm = sent.filter((b) => b.allow_llm);
     expect(toLlm).toHaveLength(1);
     expect(toLlm[0].text).toBe("【姓名】的電話是【電話】");
@@ -608,9 +696,9 @@ describe("第 5 關：補充細節", () => {
     renderAt("/confirm", <Confirm />, at5, { text: "內容" });
     await user.click(await openAi(user));
     await user.type(await screen.findByLabelText("對方怎麼說？"), "他不承認");
-    await user.click(screen.getByRole("tab", { name: "固定題目（不用 AI）" }));
+    await user.click(screen.getByRole("button", { name: "固定題目" }));
     expect(screen.getByLabelText("什麼時候發生的？")).toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: AI_TAB }));
+    await user.click(screen.getByRole("button", { name: AI_TAB }));
     expect(screen.getByLabelText("對方怎麼說？")).toHaveValue("他不承認");
     expect(sent.filter((b) => b.allow_llm)).toHaveLength(1);
   });
@@ -657,21 +745,24 @@ describe("第 5 關：補充細節", () => {
     const send = await openAi(user);
     expect(screen.getByRole("heading", { name: "傳給 AI 前，需要你同意" })).toBeInTheDocument();
     expect(send).toBeDisabled();
-    await user.click(screen.getByRole("radio", { name: "我同意傳給 AI" }));
+    await user.click(screen.getByRole("checkbox", { name: "我同意傳給 AI" }));
     expect(send).toBeEnabled();
+    await user.click(screen.getByRole("checkbox", { name: "我同意傳給 AI" }));
+    expect(send).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "我同意傳給 AI" }));
     await user.click(send);
     expect(await screen.findByLabelText("對方怎麼說？")).toBeInTheDocument();
     expect(sent.filter((b) => b.allow_llm)).toHaveLength(1);
   });
 
-  it("不同意就不用 AI，可以改用固定題目，也不會傳", async () => {
+  it("不勾選同意就不會傳給 AI，可以改答固定題目", async () => {
     const sent = setup((b) => (b.allow_llm ? aiReply : rulesReply));
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, at5, { text: "我骨折住院" });
-    await openAi(user);
-    await user.click(screen.getByRole("radio", { name: "不同意，不用 AI" }));
-    expect(screen.queryByRole("button", { name: SEND })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "改用固定題目" }));
+    const send = await openAi(user);
+    expect(send).toBeDisabled();
+    expect(screen.getByText("不想用 AI 的話，改答上面的固定題目就好。")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "固定題目" }));
     expect(screen.getByLabelText("什麼時候發生的？")).toBeInTheDocument();
     expect(sent.every((b) => !b.allow_llm)).toBe(true);
   });
@@ -685,14 +776,15 @@ describe("第 5 關：補充細節", () => {
     expect(send).toBeEnabled();
   });
 
-  it("資料使用說明寫出會傳給哪一家 AI", async () => {
+  it("同意說明只寫偵測到的資料與用途", async () => {
     setup(() => ({ ...rulesReply, llm_vendor: "OpenAI" }));
     const user = userEvent.setup();
     renderAt("/confirm", <Confirm />, at5, { text: "我骨折住院" });
     await openAi(user);
-    expect(screen.getAllByText(/遮名後的內容會傳給 OpenAI/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/才會傳給 OpenAI 的付費 API/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "完整的隱私與資料使用說明" })).toHaveAttribute("href", "/privacy");
+    expect(screen.getByText(/^你的描述裡有法律特別保護的資料（偵測到：.+）。$/)).toBeInTheDocument();
+    expect(screen.getByText("只傳遮名內容，不做其他用途。")).toBeInTheDocument();
+    expect(screen.queryByText(/遮名後的內容會傳給/)).toBeNull();
+    expect(screen.getByText("AI 不拿來訓練模型")).toBeInTheDocument();
   });
 });
 
@@ -734,15 +826,14 @@ describe("民事結果", () => {
   const prediction = (signal: "strong" | "weak" | "insufficient") => ({ ...CIVIL_REPORT.prediction, signal });
 
   describe("分頁", () => {
-    it("五個分頁，預設整體結果；換分頁時解說員的話也換", async () => {
+    it("五個分頁，預設整體結果；解說員的話每個分頁都一樣", async () => {
       const { calls } = await show();
-      expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["整體結果", "可能的金額", "證據對照", "對方的說法", "相似判決"]);
+      expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["整體結果", "可能的金額", "相似判決", "證據對照", "對方的說法"]);
       expect(screen.getByRole("tab", { name: "整體結果" })).toHaveAttribute("aria-selected", "true");
       const scene = screen.getByRole("region", { name: "CasEY 角色說明" });
-      expect(scene).toHaveTextContent("解說員");
-      expect(scene).toHaveTextContent("相似判決的結果");
+      expect(scene).toHaveTextContent("你可以參考模型給出的結果，也可以在相似判決中查找前10件最相似的判決書資訊，並參考導讀內容。");
       await openTab("對方的說法");
-      expect(scene).toHaveTextContent("展開各項說法");
+      expect(scene).toHaveTextContent("你可以參考模型給出的結果，也可以在相似判決中查找前10件最相似的判決書資訊，並參考導讀內容。");
       expect(screen.getByText(/比對了 30 件案由相同的真實判決/)).toBeInTheDocument();
       expect(calls[0].body).toMatchObject({ text: TRAFFIC, mid: "侵權：交通事故", claimed_amount: 500000, evidence: ["medical"] });
     });
@@ -758,35 +849,63 @@ describe("民事結果", () => {
       expect(screen.getAllByRole("tabpanel", { hidden: true })).toHaveLength(5);
       expect(screen.getByRole("tablist")).toHaveClass("no-print");
     });
+
+    it("手機上選中的頁籤在畫面外時，只把頁籤列橫向捲過去", async () => {
+      // jsdom 沒有版面：頁籤每個寬 110、間隔 120，頁籤列只看得到 300
+      const tabIndex = (el: HTMLElement) => [...(el.parentElement?.querySelectorAll('[role="tab"]') ?? [])].indexOf(el);
+      vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) { return Math.max(0, tabIndex(this)) * 120; });
+      vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return this.getAttribute("role") === "tab" ? 110 : 0; });
+      vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) { return this.getAttribute("role") === "tablist" ? 300 : 0; });
+      const scrollTo = vi.fn();
+      Element.prototype.scrollTo = scrollTo;
+      try {
+        // 從判決導讀回來（?tab=cases）：第一次就捲，不用動畫
+        await show({}, "/result/civil?tab=cases");
+        expect(scrollTo).toHaveBeenCalledWith({ left: 350 - 300 + 16, behavior: "auto" });   // 相似判決是第 3 個：240 + 110
+        expect(scrollTo.mock.contexts[0]).toBe(screen.getByRole("tablist"));
+        scrollTo.mockClear();
+        await user().click(screen.getByRole("tab", { name: "整體結果" }));
+        expect(scrollTo).not.toHaveBeenCalled();     // 已經在畫面內
+        await user().click(screen.getByRole("tab", { name: "對方的說法" }));
+        expect(scrollTo).toHaveBeenCalledWith({ left: 590 - 300 + 16, behavior: "smooth" });   // 對方的說法是第 5 個：480 + 110
+      } finally {
+        vi.restoreAllMocks();
+        delete (Element.prototype as Partial<Element>).scrollTo;
+      }
+    });
   });
 
   describe("整體結果", () => {
-    it("最上面是模型判定：機率、模型與測試成績，並說明不是你會贏的機率；相似判決在後面當對照", async () => {
+    it("最上面是模型判定：機率，並說明只是參考；模型怎麼算放在說明頁；相似判決在後面當對照", async () => {
       await show();
       const verdict = screen.getByRole("region", { name: "模型判定" });
       expect(within(verdict).getByText("62%")).toBeInTheDocument();
-      expect(verdict).toHaveTextContent("不是你會贏的機率");
-      expect(verdict).toHaveTextContent("口語描述算出來的機率常常偏低");
-      expect(verdict).toHaveTextContent("勝敗模型");
-      expect(verdict).toHaveTextContent("測試成績");
+      expect(verdict).toHaveTextContent("這是模型以過去判決來預估的數值，請當作參考；通常來說口語描述會降低模型判定的準確性，因此會比較分不出輸贏。");
+      expect(verdict).toHaveTextContent("對模型如何處理感到好奇？點擊可以參考");
+      expect(within(verdict).getByRole("link", { name: /勝敗模型怎麼算的說明/, hidden: true })).toHaveAttribute("href", `/guide#${encodeURIComponent("勝敗模型怎麼算")}`);
+      expect(verdict).not.toHaveTextContent("測試成績");
+      expect(verdict).not.toHaveTextContent("金額模型");
       expect(screen.getByText("62%").closest("details")).toBeNull();
       const outcome = screen.getByRole("img", { name: "全部勝訴 8 件、一部勝訴 13 件、敗訴 9 件" });
       expect(verdict.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it("金額模型有用時，模型判定寫出範圍", async () => {
-      await show({ amount_range: { ...CIVIL_REPORT.amount_range!, source: "model", scope: "partial_win" } });
-      expect(screen.getByRole("region", { name: "模型判定" })).toHaveTextContent("如果判決是一部勝訴，可能判准 180,000 ～ 420,000 元（中位數 300,000 元）");
+    it("系統代選糾紛類型的提醒只把類型加粗", async () => {
+      const warning = "未選擇或選擇多個糾紛類型時，系統判斷比較接近 侵權：交通事故。若你認為有誤，請手動選擇最接近的糾紛類型。";
+      await show({ prediction: { ...CIVIL_REPORT.prediction, warnings: [warning] }, search_scope: { n: 9156, mid: "侵權：交通事故", mid_inferred: true } });
+      const verdict = screen.getByRole("region", { name: "模型判定" });
+      expect(verdict).toHaveTextContent(warning);
+      expect(within(verdict).getByText("侵權：交通事故").tagName).toBe("B");
     });
 
-    it("沒用金額模型時，模型判定說明為什麼改用相似判決", async () => {
-      await show();
-      expect(screen.getByRole("region", { name: "模型判定" })).toHaveTextContent("要選一個糾紛類型，並填法院或請求金額才會使用");
+    it("相似的勝訴判決裡有幾件是全部勝訴，列在整體結果", async () => {
+      await show({ amount_range: { ...CIVIL_REPORT.amount_range!, n_wins: 21, n_full_wins: 17 } });
+      expect(screen.getByText(/相似的勝訴判決 21 件中，/).closest("li")).toHaveTextContent("相似的勝訴判決 21 件中，17 件是全部勝訴");
     });
 
     it.each([
-      ["strong", "參考訊號：較強", "勝訴訊號較強"],
-      ["weak", "參考訊號：較弱", "勝訴訊號較弱"],
+      ["strong", "參考訊號：較強", "勝訴機會較高"],
+      ["weak", "參考訊號：較弱", "勝訴機會較低"],
       ["insufficient", "參考訊號：資訊不足", "描述太短"],
     ] as const)("參考訊號 %s 用固定文字", async (signal, title, text) => {
       await show({ prediction: prediction(signal) });
@@ -796,7 +915,7 @@ describe("民事結果", () => {
 
     it("資訊不足時不說強弱", async () => {
       await show({ prediction: prediction("insufficient") });
-      expect(screen.queryByText(/勝訴訊號較(強|弱)/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/勝訴機會較(高|低)/)).not.toBeInTheDocument();
     });
 
     it("相似判決太少時不畫比例，說明原因", async () => {
@@ -831,18 +950,6 @@ describe("民事結果", () => {
       expect(screen.queryByText(/件被告沒有到庭/)).not.toBeInTheDocument();
     });
 
-    it("模型表現用 precision、recall 說明，不顯示 AUC", async () => {
-      await show();
-      expect(screen.getByText(/判勝訴的案件有 73% 真的勝訴/)).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: /Precision、Recall 說明/, hidden: true })).toBeInTheDocument();
-      expect(screen.queryByText(/AUC/)).not.toBeInTheDocument();
-    });
-
-    it("舊的模型檔沒有這些數字時不顯示", async () => {
-      const { win_precision: _, ...model } = CIVIL_REPORT.prediction.model;
-      await show({ prediction: { ...CIVIL_REPORT.prediction, model } });
-      expect(screen.queryByText(/真的勝訴/)).not.toBeInTheDocument();
-    });
   });
 
   describe("可能的金額", () => {
@@ -893,14 +1000,58 @@ describe("民事結果", () => {
       expect(panel).toHaveTextContent("上面的範圍是模型推估的");
     });
 
-    it("說明相似的勝訴判決裡有幾件是全部勝訴", async () => {
-      const panel = await amount({ ...model, n_wins: 21, n_full_wins: 17 });
-      expect(panel).toHaveTextContent("相似的勝訴判決 21 件中，17 件是全部勝訴");
+    it("全部勝訴的件數移到整體結果；金額模型沒用時在這裡說明", async () => {
+      const panel = await amount({ ...CIVIL_REPORT.amount_range!, n_wins: 21, n_full_wins: 17 });
+      expect(panel).not.toHaveTextContent("件是全部勝訴");
+      expect(panel).toHaveTextContent("金額模型：要選一個糾紛類型，並填法院或請求金額才會使用；這次改用相似判決的判准比例。");
     });
 
-    it("舊版後端沒有全勝件數時不顯示那一行", async () => {
+    it("用了金額模型時不再說明金額模型的條件", async () => {
       const panel = await amount(model);
-      expect(panel).not.toHaveTextContent("件是全部勝訴");
+      expect(panel).not.toHaveTextContent("才會使用");
+    });
+
+    it("有標註金額斟酌的相似判決：列出法院怎麼決定金額的原文，連到判決導讀", async () => {
+      const [first, second] = CIVIL_REPORT.similar;
+      const dam = { label: "DAM", polarity: "酌減", quote: "審酌〔略〕為適當", text: "審酌原告傷勢等一切情狀，認慰撫金以十萬元為適當" };
+      await show({ similar: [{ ...first, reasoning: [dam] }, { ...second, reasoning: [{ ...dam, label: "SUB" }] }] });
+      const panel = await openTab("可能的金額");
+      const section = within(panel).getByRole("region", { name: "相似判決的法院怎麼決定金額" });
+      expect(section).toHaveTextContent("1 件相似判決");
+      expect(section).toHaveTextContent("「審酌⋯⋯為適當」");                    // 先顯示引文（保留結尾的金額）
+      await userEvent.setup().click(within(section).getByRole("button", { name: "看完整原文" }));
+      expect(section).toHaveTextContent("「審酌原告傷勢等一切情狀，認慰撫金以十萬元為適當」");
+      expect(section).toHaveTextContent("酌減");
+      expect(section).toHaveTextContent("判准 310,000 ／ 請求 480,000 元");
+      expect(section).not.toHaveTextContent(second.case_number);
+      expect(within(section).getByRole("link", { name: `${first.case_number} 判決導讀` })).toHaveAttribute("href", "/judgment/civil/11");
+      expect(within(section).getByRole("link", { name: /酌減的說明/ }).getAttribute("href")).toBe(`/guide#${encodeURIComponent("酌減")}`);
+    });
+
+    it("法院怎麼決定金額：慰撫金排前面、每件最多 2 處，超過 5 件先收起", async () => {
+      const [first] = CIVIL_REPORT.similar;
+      const q = (text: string) => ({ label: "DAM", polarity: "酌減", quote: text, text });
+      const similar = Array.from({ length: 7 }, (_, i) => ({ ...first, case_id: 100 + i, case_number: `判決${i + 1}號`,
+        reasoning: [q("機車修理費折舊後為710元"), q("看護費以每日2,500元計算"), q("慰撫金以3萬元為適當")] }));
+      await show({ similar });
+      const user = userEvent.setup();
+      const panel = await openTab("可能的金額");
+      const section = within(panel).getByRole("region", { name: "相似判決的法院怎麼決定金額" });
+      const cards = () => within(section).getAllByRole("link", { name: /判決導讀/ });
+      expect(cards()).toHaveLength(5);
+      const firstCard = section.querySelector("li")!;
+      expect(firstCard.textContent!.indexOf("慰撫金")).toBeLessThan(firstCard.textContent!.indexOf("機車修理費"));
+      expect(firstCard).not.toHaveTextContent("看護費");
+      expect(firstCard).toHaveTextContent("還有 1 處");
+      await user.click(within(section).getByRole("button", { name: "顯示其他 2 件" }));
+      expect(cards()).toHaveLength(7);
+      await user.click(within(section).getByRole("button", { name: "收起" }));
+      expect(cards()).toHaveLength(5);
+    });
+
+    it("沒有標註時不顯示法院怎麼決定金額", async () => {
+      const panel = await amount(CIVIL_REPORT.amount_range);
+      expect(within(panel).queryByRole("region", { name: "相似判決的法院怎麼決定金額" })).not.toBeInTheDocument();
     });
 
     it("模型：相似的勝訴判決不夠時仍給範圍，只是沒有分布可看", async () => {
@@ -915,7 +1066,9 @@ describe("民事結果", () => {
     await show();
     const panel = await openTab("證據對照");
     expect(within(panel).getByText("你有提到")).toBeInTheDocument();
-    expect(within(panel).getByText("你沒有提到")).toBeInTheDocument();
+    expect(within(panel).getByText("你沒有提到").closest("span")).toHaveClass("text-ink-faint");
+    expect(panel).toHaveTextContent("以相似的勝訴判決中，統計了這項證據出現的案件比例。");
+    expect(panel).not.toHaveTextContent("沒提到不代表會輸");
     expect(within(panel).getByRole("img", { name: "診斷證明、病歷：82% 的相似勝訴判決有提到" })).toBeInTheDocument();
   });
 
@@ -950,25 +1103,90 @@ describe("民事結果", () => {
       expect(table).not.toHaveTextContent(String(CIVIL_REPORT.similar[0].similarity));
     });
 
-    it("說明是從多少件判決裡找出來的、怎麼排序", async () => {
-      await show({ n_corpus: 158330 });
-      const panel = await openTab("相似判決");
-      expect(panel).toHaveTextContent("從 158,330 件判決中，找出和你的描述用字最接近的 2 件");
-      expect(panel).toHaveTextContent("越上面越接近");
-      expect(panel).not.toHaveTextContent("0.1 到 0.2");
+    it("手機上表格改排成卡片：欄名用 data-label，不加進文字", async () => {
+      await show();
+      const table = within(await openTab("相似判決")).getByRole("table");
+      expect(table).toHaveClass("table-stack");
+      const cells = within(within(table).getAllByRole("row")[1]).getAllByRole("cell");
+      expect(cells.map((c) => c.getAttribute("data-label"))).toEqual([null, "結果", "判准／請求（元）", null]);
+      expect(table.querySelector("tbody")).not.toHaveTextContent("判准／請求（元）");
     });
 
-    it("每件判決下面列出共同關鍵詞；沒有就不顯示", async () => {
+    it("沒有限定類型時：標題不帶類型，旁邊寫檢索範圍共幾件", async () => {
+      await show({ n_corpus: 188334, search_scope: { n: 188334, mid: null } });
+      const panel = await openTab("相似判決");
+      expect(within(panel).getByRole("heading", { level: 2, name: "相似的真實判決" })).toBeInTheDocument();
+      expect(panel).toHaveTextContent("共 188,334 件");
+      expect(panel).not.toHaveTextContent("越上面越接近");
+      expect(panel).not.toHaveTextContent("%");
+    });
+
+    it("限定類型時：標題帶系統判斷的糾紛類型", async () => {
+      await show({ search_scope: { n: 9156, mid: "侵權：交通事故", mid_inferred: true } });
+      const panel = await openTab("相似判決");
+      expect(within(panel).getByRole("heading", { level: 2, name: "相似的真實判決——侵權：交通事故" })).toBeInTheDocument();
+      expect(panel).toHaveTextContent("共 9,156 件");
+    });
+
+    it("每件判決下面列出相同點；沒有就不顯示", async () => {
       const [first, second] = CIVIL_REPORT.similar;
-      await show({ similar: [{ ...first, shared_terms: ["機車修理費", "直行車"] }, { ...second, shared_terms: [] }] });
+      await show({ similar: [{ ...first, common: ["請求金額相近（你 30 萬／這件 28 萬）", "同一法院"] }, { ...second, common: [] }] });
       const table = within(await openTab("相似判決")).getByRole("table");
       const rows = within(table).getAllByRole("row").slice(1);
-      expect(rows[0]).toHaveTextContent("共同關鍵詞機車修理費直行車");
-      expect(rows[1]).not.toHaveTextContent("共同關鍵詞");
+      // 相同的地方直接列標籤，不加「相同點」前綴
+      expect(rows[0]).toHaveTextContent("請求金額相近（你 30 萬／這件 28 萬）同一法院");
+      expect(rows[0]).not.toHaveTextContent("相同點");
+      expect(rows[1]).not.toHaveTextContent("同一法院");
+    });
+
+    it("有標註的判決下面顯示法院怎麼認定：結論方向與一句原文（金額優先，EV 不放摘要）", async () => {
+      const [first, second] = CIVIL_REPORT.similar;
+      const q = (label: string, text: string, polarity: string | null = null) => ({ label, polarity, quote: text, text });
+      await show({ similar: [
+        { ...first, reasoning: [q("CONCL", "一部有理由之結論", "一部有理由"), q("CONCL", "其餘無理由", "無理由"),
+          q("EV", "證人證述堪信為真實", "有利原告"), q("SUB", "被告有過失"), q("DAM", "慰撫金以十萬元為適當", "酌減")] },
+        { ...second, reasoning: [q("EV", "證人證述堪信為真實", "有利原告")] },
+      ] });
+      const panel = await openTab("相似判決");
+      const rows = within(within(panel).getByRole("table")).getAllByRole("row").slice(1);
+      expect(rows[0]).toHaveTextContent("法院怎麼認定一部有理由無理由");
+      expect(rows[0]).toHaveTextContent("金額怎麼決定：「慰撫金以十萬元為適當」");
+      expect(rows[0]).not.toHaveTextContent("堪信為真實");
+      expect(rows[1]).not.toHaveTextContent("法院怎麼認定");     // 只有 EV → 摘要沒有可顯示的
+      expect(panel).toHaveTextContent("由 AI 依標註手冊標註、人工抽查");
+      expect(within(rows[0]).getByRole("link", { name: /有理由、一部有理由、無理由的說明/ }).getAttribute("href"))
+        .toBe(`/guide#${encodeURIComponent("有理由、一部有理由、無理由")}`);
+      expect(within(panel).getByRole("link", { name: /^法院怎麼認定的說明/ }).getAttribute("href"))
+        .toBe(`/guide#${encodeURIComponent("法院怎麼認定")}`);
+    });
+
+    it("法院怎麼認定：結論方向固定順序，金額摘要優先挑慰撫金", async () => {
+      const [first] = CIVIL_REPORT.similar;
+      const q = (label: string, text: string, polarity: string | null = null) => ({ label, polarity, quote: text, text });
+      await show({ similar: [{ ...first, reasoning: [q("CONCL", "其餘無理由", "無理由"), q("CONCL", "部分准許", "一部有理由"),
+        q("CONCL", "此部分准許", "有理由"), q("DAM", "機車修理費折舊後為710元", "酌減"), q("DAM", "請求227,400元尚屬過高，應以33,045元為宜", "酌減")] }] });
+      const panel = await openTab("相似判決");
+      const row = within(within(panel).getByRole("table")).getAllByRole("row")[1];
+      expect(row).toHaveTextContent("法院怎麼認定有理由一部有理由無理由");
+      expect(row).toHaveTextContent("金額怎麼決定：「請求227,400元尚屬過高，應以33,045元為宜」");   // 沒寫「慰撫金」也算
+    });
+
+    it("沒有標註時不顯示法院怎麼認定", async () => {
+      await show();
+      const panel = await openTab("相似判決");
+      expect(panel).not.toHaveTextContent("法院怎麼認定");
+    });
+
+    it("相似判決沒有請求金額時，判准金額照樣顯示", async () => {
+      const [first, second] = CIVIL_REPORT.similar;
+      await show({ similar: [{ ...first, claimed_amount: null, awarded_amount: 14540 }, { ...second, claimed_amount: null, awarded_amount: null }] });
+      const rows = within(within(await openTab("相似判決")).getByRole("table")).getAllByRole("row").slice(1);
+      expect(rows[0]).toHaveTextContent("14,540 ／ —");
+      expect(rows[1]).not.toHaveTextContent("／");
     });
 
     it("示例資料不說語料件數", async () => {
-      await show({ mock: true, n_corpus: 158330 });
+      await show({ mock: true, n_corpus: 158330, search_scope: { n: 158330, mid: null } });
       expect(await openTab("相似判決")).not.toHaveTextContent("158,330");
     });
 
@@ -998,7 +1216,10 @@ describe("民事結果", () => {
       await show({ similar: [{ ...first, default_judgment: true }, ...rest] });
       const panel = await openTab("相似判決");
       expect(within(within(panel).getAllByRole("row")[1]).getByText("被告未到庭")).toBeInTheDocument();
-      expect(within(panel).getByText(/統計不包含這些判決/)).toBeInTheDocument();
+      const note = within(panel).getByText(/統計不包含這些判決/);
+      expect(note).toHaveTextContent("「被告未到庭」的判決沒有經過雙方攻防，原告幾乎都會贏（僅作參考）。金額範圍、證據與抗辯的統計不包含這些判決。");
+      // 最左邊是說明連結
+      expect(note.parentElement!.firstElementChild).toHaveAttribute("href", `/guide#${encodeURIComponent("被告未到庭（一造辯論）")}`);
     });
 
     it("沒有一造辯論的判決就不顯示說明", async () => {
@@ -1025,9 +1246,26 @@ describe("民事結果", () => {
     expect(screen.queryByText(/示例資料/)).not.toBeInTheDocument();
   });
 
-  it("頁尾有「請注意」，列印時直接印出條列", async () => {
+  it("手機上下載 PDF 是標題旁的圖示按鈕，分頁列上不再放", async () => {
+    window.matchMedia = vi.fn((q: string) => ({
+      matches: q.includes("40rem"), media: q, addEventListener: () => {}, removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const print = vi.spyOn(window, "print").mockImplementation(() => {});
+      await show();
+      const pdf = screen.getByRole("button", { name: "下載 PDF" });
+      expect(pdf.parentElement).toContainElement(screen.getByRole("heading", { level: 1, name: /^民事參考結果/ }));
+      expect(screen.getByRole("tablist").parentElement).not.toContainElement(pdf);
+      await user().click(pdf);
+      expect(print).toHaveBeenCalledOnce();
+    } finally {
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
+
+  it("頁尾沒有「請注意」，列印時直接印出條列", async () => {
     await show();
-    expect(screen.getByRole("button", { name: "請注意" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "請注意" })).not.toBeInTheDocument();
     const printed = screen.getByRole("heading", { name: "請注意" }).closest(".print-only")!;
     expect(printed).toHaveTextContent("不是法律意見");
     expect(printed).toHaveTextContent("和解、撤回");
@@ -1067,23 +1305,35 @@ describe("刑事結果", () => {
     return screen.getByRole("tabpanel");
   };
 
-  it("三個分頁；換分頁時解說員的話也換", async () => {
+  it("三個分頁；解說員的話和民事一樣；刑期範圍也可以切換罪名", async () => {
     await show({ mock: false });
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["可能的罪名", "刑期範圍", "相似判決"]);
     const scene = screen.getByRole("region", { name: "CasEY 角色說明" });
-    expect(scene).toHaveTextContent("選擇罪名後");
-    await openTab("刑期範圍");
-    expect(scene).toHaveTextContent("方便比較");
+    expect(scene).toHaveTextContent("你可以參考模型給出的結果，也可以在相似判決中查找前10件最相似的判決書資訊，並參考導讀內容。");
+    const panel = await openTab("刑期範圍");
+    const [, second] = CRIMINAL_REPORT.charges;
+    await userEvent.setup().click(within(panel).getByRole("button", { name: second.name }));
+    expect(within(panel).getByRole("heading", { name: `刑期範圍：${second.name}` }).closest("section")).not.toHaveClass("screen-hidden");
+    expect(panel).toHaveTextContent("模型推估的是整個案件的刑度，切換罪名時這一組不會變；實際刑期還是會依其他因素而不同。");
     expect(screen.getAllByRole("tabpanel", { hidden: true })).toHaveLength(3);
   });
 
-  it("選罪名後，刑期範圍分頁跟著切換；列印時每個罪名都印", async () => {
+  it("可能的罪名：模型判定整個框起來，罪名直接列名稱、法條和機率條（50% 畫線），不用選", async () => {
+    await show();
+    const verdict = screen.getByRole("region", { name: "模型判定" });
+    expect(within(verdict).getByRole("heading", { name: "可能的罪名" })).toBeInTheDocument();
+    expect(within(verdict).queryByRole("radio")).not.toBeInTheDocument();
+    for (const c of CRIMINAL_REPORT.charges) {
+      expect(within(verdict).getByText(c.name)).toBeInTheDocument();
+      expect(within(verdict).getByRole("img", { name: new RegExp(`^${c.name}：.*門檻是 50%`) })).toBeInTheDocument();
+    }
+  });
+
+  it("刑期範圍分頁可以切換罪名；列印時每個罪名都印", async () => {
     await show();
     const user = userEvent.setup();
-    expect(screen.getByRole("radio", { name: /過失傷害罪/ })).toBeChecked();
-    await user.click(screen.getByRole("radio", { name: /肇事逃逸罪/ }));
-    expect(screen.getByRole("radio", { name: /肇事逃逸罪/ })).toBeChecked();
     const panel = await openTab("刑期範圍");
+    await user.click(within(panel).getByRole("button", { name: "肇事逃逸罪" }));
     const section = (name: string) => within(panel).getByText(name).closest("section");
     expect(section("刑期範圍：肇事逃逸罪")).not.toHaveClass("screen-hidden");
     expect(section("刑期範圍：過失傷害罪")).toHaveClass("screen-hidden");
@@ -1114,9 +1364,36 @@ describe("刑事結果", () => {
     expect(screen.getAllByText("示例資料").length).toBeGreaterThanOrEqual(3);
   });
 
-  it("有兩個以上的罪名才提示可以點罪名切換刑期", async () => {
+  it("每個罪名各一組相似判決，在相似判決分頁切換", async () => {
+    const [hurt, flee] = CRIMINAL_REPORT.charges;
+    const base = CRIMINAL_REPORT.similar[0];
+    const charges = [
+      { ...hurt, similar: [{ ...base, case_id: 1, case_number: "過失傷害的判決" }], search_scope: { n: 3200, charge: hurt.name } },
+      { ...flee, similar: [{ ...base, case_id: 2, case_number: "肇事逃逸的判決" }], search_scope: { n: 410, charge: flee.name } },
+    ];
+    await show({ mock: false, charges, similar: charges[0].similar, search_scope: charges[0].search_scope });
+    const user = userEvent.setup();
+    const panel = await openTab("相似判決");
+    await user.click(within(panel).getByRole("button", { name: "肇事逃逸罪" }));
+    const fleeSection = within(panel).getByRole("region", { name: "肇事逃逸罪的相似判決" });
+    const hurtSection = within(panel).getByRole("region", { name: "過失傷害罪的相似判決" });
+    expect(fleeSection).not.toHaveClass("screen-hidden");
+    expect(hurtSection).toHaveClass("screen-hidden");
+    // 只放這個罪名檢索範圍的總數（在罪名切換同一列最右邊）
+    expect(panel).toHaveTextContent("共 410 件");
+    expect(fleeSection).toHaveTextContent("肇事逃逸的判決");
+    expect(within(panel).getByRole("button", { name: "肇事逃逸罪" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(panel).getByRole("button", { name: "過失傷害罪" }));
+    expect(hurtSection).not.toHaveClass("screen-hidden");
+    expect(fleeSection).toHaveClass("screen-hidden");
+    expect(panel).toHaveTextContent("共 3,200 件");
+  });
+
+  it("後端沒有分罪名的相似判決時，不顯示切換，用頂層的那組", async () => {
     await show({ mock: false });
-    expect(screen.getByText("點一個罪名，「刑期範圍」分頁會跟著切換。")).toBeInTheDocument();
+    const panel = await openTab("相似判決");
+    expect(within(panel).queryByRole("group", { name: "看哪個罪名的相似判決" })).not.toBeInTheDocument();
+    expect(within(panel).getByRole("table")).toHaveTextContent(CRIMINAL_REPORT.similar[0].case_number);
   });
 
   it("只有一個罪名時不顯示切換提示", async () => {
@@ -1136,7 +1413,8 @@ describe("刑事結果", () => {
         similar_sentence: [{ label: "拘役、罰金", share: 0.2 }, { label: "1～6 個月", share: 0.8 }] }, ...rest],
       model: { name: "criminal_v1", description: "TF-IDF ＋ SVM", n_test: 10000, charge_top1: 0.93, bucket_accuracy: 0.7, bucket_within_one: 0.95 } });
     expect(screen.getByText("修法前為洗錢防制法第 14 條")).toBeInTheDocument();
-    expect(screen.getByText(/第一個罪名猜中 93%/)).toBeInTheDocument();
+    // 模型與測試成績不在結果頁顯示
+    expect(screen.queryByText(/第一個罪名猜中/)).not.toBeInTheDocument();
     const panel = await openTab("刑期範圍");
     expect(panel).toHaveTextContent("最相似的 50 件「過失傷害罪」有罪判決，實際宣告刑多數落在「1～6 個月」");
     expect(within(panel).getByText("最相似 50 件的實際宣告刑")).toBeInTheDocument();
@@ -1144,12 +1422,12 @@ describe("刑事結果", () => {
     expect(within(panel).getByRole("img", { name: "1～6 個月：模型推估 62%，最相似 50 件實際宣告刑 80%" })).toBeInTheDocument();
   });
 
-  it("刑期用 ELECTRA 時，罪名和刑期的測試成績分開寫", async () => {
-    await show({ mock: false,
-      model: { name: "criminal_v1", description: "TF-IDF ＋ SVM", n_test: 10000, charge_top1: 0.93, bucket_accuracy: 0.76, bucket_within_one: 0.97,
-        sentence_description: "法律 ELECTRA", sentence_n_test: 15369, sentence_test: "2025 年判決" } });
-    expect(screen.getByText(/罪名模型：TF-IDF ＋ SVM，用 10,000 件沒參與訓練的判決測試時，第一個罪名猜中 93%/)).toBeInTheDocument();
-    expect(screen.getByText(/刑期模型：法律 ELECTRA，用 15,369 件 2025 年判決測試時，\s*刑期區間猜中 76%，差一格以內 97%/)).toBeInTheDocument();
+  it("手機上相似判決表格改排成卡片：罪名、應執行刑用 data-label", async () => {
+    await show();
+    const table = within(await openTab("相似判決")).getByRole("table");
+    expect(table).toHaveClass("table-stack");
+    const cells = within(within(table).getAllByRole("row")[1]).getAllByRole("cell");
+    expect(cells.map((c) => c.getAttribute("data-label"))).toEqual([null, "罪名", "應執行刑", null]);
   });
 
   it("真模型沒有相似判決時說明，不出現表格", async () => {
@@ -1163,17 +1441,21 @@ describe("刑事結果", () => {
     const url = "https://judgment.judicial.gov.tw/FJUD/data.aspx?ty=JD&id=TPDM";
     await show({ mock: false, similar: [{ ...CRIMINAL_REPORT.similar[0], url }] });
     const panel = await openTab("相似判決");
-    expect(within(panel).getByRole("link", { name: "判決原文" })).toHaveAttribute("href", url);
+    // 整個字號就是原文連結
+    expect(within(panel).getByRole("link", { name: /司法院判決原文/ })).toHaveAttribute("href", url);
+    expect(within(panel).queryByRole("link", { name: "判決原文" })).not.toBeInTheDocument();
     expect(within(panel).getByRole("link", { name: "判決導讀" })).toHaveAttribute("href", `/judgment/criminal/${CRIMINAL_REPORT.similar[0].case_id}`);
     expect(within(panel).queryByRole("columnheader", { name: /相似度/ })).not.toBeInTheDocument();
     expect(within(panel).getByRole("link", { name: /相似判決怎麼找的說明/ })).toBeInTheDocument();
   });
 
-  it("刑事相似判決也說明語料件數，並列出共同關鍵詞", async () => {
-    await show({ mock: false, n_corpus: 88376, similar: [{ ...CRIMINAL_REPORT.similar[0], shared_terms: ["匯款", "門票"] }] });
+  it("刑事相似判決說明是從含哪個罪名的判決裡找的", async () => {
+    await show({ mock: false, n_corpus: 88376, search_scope: { n: 12034, charge: "詐欺罪" }, similar: [CRIMINAL_REPORT.similar[0]] });
     const panel = await openTab("相似判決");
-    expect(panel).toHaveTextContent("從 88,376 件判決中，找出和你的描述用字最接近的 1 件");
-    expect(within(panel).getByRole("table")).toHaveTextContent("共同關鍵詞匯款門票");
+    expect(panel).toHaveTextContent("共 12,034 件");
+    expect(panel).not.toHaveTextContent("找出和你的描述用字最接近");
+    expect(panel).not.toHaveTextContent("相同點");
+    expect(panel).not.toHaveTextContent("選了糾紛類型");
   });
 
   it("頁尾的請注意是刑事的條列", async () => {
@@ -1227,18 +1509,145 @@ describe("判決導讀", () => {
     expect(screen.getByRole("region", { name: "CasEY 角色說明" })).toHaveTextContent("解說員");
   });
 
+  it("請求金額沒抽到時，判准金額照樣顯示，並說明算不出比例", async () => {
+    mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, case: { ...GUIDE.case, claimed_amount: null, awarded_amount: 14540 } }) });
+    renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    await screen.findByRole("heading", { name: "判決資料" });
+    expect(screen.getByText("判准")).toBeInTheDocument();
+    expect(screen.getByText("14,540 元")).toBeInTheDocument();
+    expect(screen.getByText(/請求金額沒有抽取到/)).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /判准金額約占請求金額/ })).not.toBeInTheDocument();
+  });
+
   it("有原文網址時連到這件判決，沒有時連到司法院查詢系統", async () => {
     const url = "https://judgment.judicial.gov.tw/FJUD/data.aspx?ty=JD&id=TPDV";
     mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, case: { ...GUIDE.case, url } }) });
     renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
-    expect(await screen.findByRole("link", { name: /在司法院網站看這件判決的原文/ })).toHaveAttribute("href", url);
-    expect(screen.getByRole("link", { name: "司法院網站上的原文" })).toHaveAttribute("href", url);
+    // 原文連結是標題旁的圖示，頁面最下面不再另寫一行
+    expect(await screen.findByRole("link", { name: /司法院判決原文/ })).toHaveAttribute("href", url);
+    expect(screen.queryByText(/想看完整、正式的判決/)).not.toBeInTheDocument();
   });
 
   it("找不到判決", async () => {
     mockApi({});
     renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/999");
     expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("沒有標註時不顯示「法院怎麼認定」", async () => {
+    mockApi({ "GET /judgments/civil/11/guide": () => GUIDE });
+    renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    await screen.findByRole("heading", { name: "判決資料" });
+    expect(screen.queryByRole("heading", { name: "法院怎麼認定" })).not.toBeInTheDocument();
+  });
+
+  it("法院怎麼認定：依標籤分組，點了捲到那一段並標出引文；沒抽查過的標籤不顯示", async () => {
+    const reasoning = {
+      labeler: "llm-p6.0", manual_version: "v0.6", items: [
+        { label: "EV", polarity: "有利原告", basis: "明示評價", quote: "診斷證明書", paragraph: 2, start: 4, end: 9 },
+        { label: "CONCL", polarity: "有理由", quote: "原告之請求有理由", paragraph: 3, start: 3, end: 11 },
+        { label: "BOP", quote: "本件爭點為被告有無過失", paragraph: 1, start: 0, end: 11 },
+        { label: "CONCL", polarity: "有理由", quote: "綜上〔略〕有理由", paragraph: 3, start: 0, end: 11 },
+      ] };
+    mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, reasoning }) });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const user = userEvent.setup();
+    const { container } = renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    const card = (await screen.findByRole("heading", { name: "法院怎麼認定" })).closest("[aria-labelledby=reasoning-title]")!;
+    // 分組順序：結論在前；BOP 還沒抽查過，不顯示
+    const groups = within(card as HTMLElement).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(groups).toEqual(["法院的結論", "證據怎麼評價"]);
+    expect(card).not.toHaveTextContent("本件爭點為被告有無過失");
+    expect(card).toHaveTextContent("「綜上⋯⋯有理由」");          // 〔略〕顯示成刪節號
+    expect(card).toHaveTextContent("請特別對照原文");             // EV 是 note
+    expect(container.querySelector("mark")).toBeNull();
+    expect(screen.queryByRole("button", { name: "回到法院怎麼認定" })).not.toBeInTheDocument();   // 還沒點過
+    const ev = within(card as HTMLElement).getByRole("button", { name: /診斷證明書/ });
+    await user.click(ev);
+    expect(ev).toHaveAttribute("aria-pressed", "true");
+    const mark = container.querySelector("#para-2 mark");
+    expect(mark).toHaveTextContent("診斷證明書");
+    expect(scroll).toHaveBeenCalled();
+    // 換一項：舊的標示移除，只標新的那段
+    await user.click(within(card as HTMLElement).getByRole("button", { name: /原告之請求有理由/ }));
+    expect(container.querySelector("#para-2 mark")).toBeNull();
+    expect(container.querySelector("#para-3 mark")).toHaveTextContent("原告之請求有理由");
+    expect(ev).toHaveAttribute("aria-pressed", "false");
+    // 點過一項之後，有回到卡片的按鈕（窄螢幕用；寬螢幕卡片黏在畫面上，按鈕用 CSS 藏起來）
+    scroll.mockClear();
+    await user.click(screen.getByRole("button", { name: "回到法院怎麼認定" }));
+    expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+  });
+
+  it("法院怎麼認定：回到卡片後再點同一句，仍會捲到原文", async () => {
+    const reasoning = { labeler: "llm-p6.0", manual_version: "v0.6", items: [
+      { label: "CONCL", polarity: "有理由", quote: "原告之請求有理由", paragraph: 3, start: 3, end: 11 },
+    ] };
+    mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, reasoning }) });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const user = userEvent.setup();
+    const { container } = renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    const quote = await screen.findByRole("button", { name: /原告之請求有理由/ });
+    await user.click(quote);
+    await user.click(quote);
+    const toPara = scroll.mock.contexts.filter((el) => el === container.querySelector("#para-3"));
+    expect(toPara).toHaveLength(2);
+  });
+
+  it("手機捷徑：有法院怎麼認定時，只有一顆跳到卡片的按鈕", async () => {
+    const reasoning = { labeler: "llm-p6.0", manual_version: "v0.6", items: [
+      { label: "CONCL", polarity: "有理由", quote: "原告之請求有理由", paragraph: 3, start: 3, end: 11 },
+    ] };
+    mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, reasoning }) });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    const nav = await screen.findByRole("navigation", { name: "跳到" });
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["法院怎麼認定"]);
+    expect(within(nav).getByRole("link", { name: "法院怎麼認定" })).toHaveAttribute("href", "#reasoning-card");
+    await userEvent.setup().click(within(nav).getByRole("link", { name: "法院怎麼認定" }));
+    expect(scroll.mock.contexts.at(-1)).toBe(document.getElementById("reasoning-card"));
+  });
+
+  it("手機捷徑：沒有法院怎麼認定時不顯示", async () => {
+    mockApi({ "GET /judgments/civil/11/guide": () => GUIDE });
+    renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    expect(await screen.findByRole("heading", { name: "判決全文" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "跳到" })).not.toBeInTheDocument();
+  });
+
+  it("法院怎麼認定：引文跨兩段時，兩段都標出來", async () => {
+    const reasoning = { labeler: "llm-p6.0", manual_version: "v0.6", items: [
+      { label: "CONCL", polarity: "有理由", quote: "跨段的引文", paragraph: 2, start: 4, end: 9,
+        parts: [{ paragraph: 2, start: 4, end: 9 }, { paragraph: 3, start: 0, end: 3 }] },
+    ] };
+    mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, reasoning }) });
+    const user = userEvent.setup();
+    const { container } = renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    const card = (await screen.findByRole("heading", { name: "法院怎麼認定" })).closest("[aria-labelledby=reasoning-title]") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: /跨段的引文/ }));
+    expect(container.querySelector("#para-2 mark")).not.toBeNull();
+    expect(container.querySelector("#para-3 mark")).toHaveTextContent(GUIDE.paragraphs[3].text.slice(0, 3));
+  });
+
+  it("法院怎麼認定：一組超過 3 處時先收起，按鈕展開、收起", async () => {
+    const items = Array.from({ length: 5 }, (_, i) => (
+      { label: "CONCL", polarity: "有理由", quote: `第${i + 1}項請求有理由`, paragraph: 3, start: 0, end: 3 }));
+    mockApi({ "GET /judgments/civil/11/guide": () => ({ ...GUIDE, reasoning: { labeler: "llm-p6.0", manual_version: "v0.6", items } }) });
+    const user = userEvent.setup();
+    renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/civil/11");
+    const card = (await screen.findByRole("heading", { name: "法院怎麼認定" })).closest("[aria-labelledby=reasoning-title]") as HTMLElement;
+    expect(card).toHaveTextContent("5 處");
+    expect(within(card).getAllByRole("button", { pressed: false })).toHaveLength(3);
+    const fourth = within(card).getByText(/第4項/);
+    expect(fourth).not.toBeVisible();                         // 收起來（列印時仍會印出）
+    await user.click(within(card).getByRole("button", { name: "顯示全部 5 處" }));
+    expect(fourth).toBeVisible();
+    expect(within(card).getByText(/第5項/)).toBeVisible();
+    await user.click(within(card).getByRole("button", { name: "收起" }));
+    expect(fourth).not.toBeVisible();
   });
 });
 
@@ -1257,6 +1666,23 @@ describe("刑事判決導讀", () => {
       para("facts", "犯罪事實", "一、被告駕車未注意車前狀況，致被害人受傷。", { part: "附件：起訴書" }),
       para("evidence", "證據", "一、證據清單及待證事實：被告之自白。", { part: "附件：起訴書" }),
     ] } };
+  it("判決資料只列應執行刑（一罪時就是那一罪的刑），抽不到時留空", async () => {
+    const one = { ...guide, case: { ...guide.case, sentence: "有期徒刑 7 月" } };
+    mockApi({ "GET /judgments/criminal/11/guide": () => one });
+    const { unmount } = renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/criminal/11");
+    const card = (await screen.findByRole("heading", { name: "判決資料" })).closest("[data-slot=card]") as HTMLElement;
+    expect(within(card).getByText("有期徒刑 7 月")).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: /應執行刑說明/ })).toBeInTheDocument();
+    expect(within(card).queryByText("宣告刑")).not.toBeInTheDocument();
+    unmount();
+
+    const none = { ...guide, case: { ...guide.case, sentence: null } };
+    mockApi({ "GET /judgments/criminal/11/guide": () => none });
+    renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/criminal/11");
+    const card2 = (await screen.findByRole("heading", { name: "判決資料" })).closest("[data-slot=card]") as HTMLElement;
+    expect(within(card2).getByText("—")).toBeInTheDocument();
+  });
+
   it("依原文順序顯示全文分段，標出段落功能，附件另起標題", async () => {
     mockApi({ "GET /judgments/criminal/11/guide": () => guide });
     renderAt("/judgment/:source/:caseId", <Reading />, "/judgment/criminal/11");
@@ -1269,7 +1695,9 @@ describe("刑事判決導讀", () => {
     expect(screen.queryByRole("button", { name: /附表/ })).not.toBeInTheDocument();   // 沒有附表就不列
     expect(screen.queryByRole("button", { name: /原告主張/ })).not.toBeInTheDocument();
     expect(screen.getByText("2024-05-01")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "司法院判決原文" })).toHaveAttribute("href", url);
+    expect(screen.getByRole("link", { name: /司法院判決原文/ })).toHaveAttribute("href", url);
+    expect(screen.getByRole("link", { name: /應執行刑說明/ })).toHaveAttribute("href", "/guide#%E6%87%89%E5%9F%B7%E8%A1%8C%E5%88%91");
+    expect(screen.queryByText(/宣告刑是系統整理的結果/)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "回結果" })).toHaveAttribute("href", "/result/criminal?tab=cases");
   });
   it("取消上色後保留文字標籤", async () => {
@@ -1304,5 +1732,148 @@ describe("刑事判決導讀", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("重新載入判決");
     expect(screen.getByRole("button", { name: "再試一次" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "回結果" })).toHaveAttribute("href", "/result/criminal?tab=cases");
+  });
+});
+
+describe("民事被告端", () => {
+  it("第 1 關選民事後可以選原告或被告；選被告，第 2 關改問對方告你什麼，並可寫你的說法", async () => {
+    mockApi({ "GET /meta/options": () => OPTIONS });
+    const user = userEvent.setup();
+    renderApp("/start", { caseType: "" });
+    expect(screen.queryByRole("button", { name: "被告：我被告了" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "民事" }));
+    expect(screen.getByRole("button", { name: "原告：我要告對方" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "被告：我被告了" }));
+    expect(screen.getByRole("button", { name: "被告：我被告了" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("如果輸了，可能要賠的金額範圍")).toBeInTheDocument();
+    // 再點一次已選的不會取消（一定要有一個角色）
+    await user.click(screen.getByRole("button", { name: "被告：我被告了" }));
+    expect(screen.getByRole("button", { name: "被告：我被告了" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "下一關" }));
+    expect(screen.getByRole("heading", { name: /對方告你什麼/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("對方的主張")).toBeInTheDocument();
+    expect(screen.getByLabelText(/你的說法/)).toBeInTheDocument();
+  });
+
+  it("第 1 關選不確定也可以選原告或被告；選被告，第 2 關一樣問對方告你什麼", async () => {
+    mockApi({ "GET /meta/options": () => OPTIONS });
+    const user = userEvent.setup();
+    renderApp("/start", { caseType: "" });
+    await user.click(screen.getByRole("radio", { name: "不確定" }));
+    expect(screen.getByText(/收到法院寄來的起訴狀/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "被告：我被告了" }));
+    await user.click(screen.getByRole("button", { name: "下一關" }));
+    expect(screen.getByRole("heading", { name: /對方告你什麼/ })).toBeInTheDocument();
+    expect(screen.getByLabelText(/你的說法/)).toBeInTheDocument();
+  });
+
+  it("不確定選被告：整理時民事、刑事各送一份，都只送對方的主張", async () => {
+    const sent: { text: string; case_type: string; role: string }[] = [];
+    mockApi({
+      "POST /intake/followup": () => ({ questions: [], source: "rules", llm_available: true }),
+      "POST /intake/rewrite": (b: { text: string; case_type: string; role: string }) => {
+        sent.push(b);
+        return { text: b.case_type === "criminal" ? "被告甲推擠被害人乙。" : "原告主張被告推擠原告。", source: "llm", added_numbers: b.case_type === "criminal" ? ["3"] : [] };
+      },
+    });
+    const user = userEvent.setup();
+    renderAt("/confirm", <Confirm />, "/confirm?stage=6", { caseType: "unsure", role: "defendant", text: "朋友說我推他", defenseText: "我只是擋開他" });
+    await user.click(await screen.findByRole("button", { name: "請 AI 整理敘述" }));
+    expect(await screen.findByLabelText("民事用的寫法（可以直接修改）")).toHaveValue("原告主張被告推擠原告。");
+    expect(screen.getByLabelText("刑事用的寫法（可以直接修改）")).toHaveValue("被告甲推擠被害人乙。");
+    expect(screen.getByText(/整理後出現了原文沒有的數字：「3」/)).toBeInTheDocument();
+    expect(sent.map((b) => b.case_type).sort()).toEqual(["criminal", "unsure"]);
+    for (const b of sent) {
+      expect(b.text).toBe("朋友說我推他");
+      expect(b.role).toBe("defendant");
+    }
+  });
+
+  it("不確定選被告：民事用被告的角度，刑事只送對方的主張並說明假設指控成立", async () => {
+    const report = { ...CIVIL_REPORT, role: "defendant" as const };
+    const masked = "朋友說我推他。\n【我的答辯】\n我只是擋開他。";
+    const { calls } = mockApi({ "POST /civil/report": () => report, "POST /criminal/predict": () => CRIMINAL_REPORT });
+    renderAt("/result/civil", <CivilResult />, "/result/civil", { caseType: "unsure", role: "defendant", text: "朋友說我推他。", maskedText: masked });
+    expect(await screen.findByRole("heading", { level: 2, name: /^民事參考結果（你是被告）/ })).toBeInTheDocument();
+    expect(await screen.findByText("這裡假設對方指控的事都成立")).toBeInTheDocument();
+    expect(calls.find((c) => c.key === "POST /civil/report")!.body).toMatchObject({ role: "defendant", text: masked });
+    expect(calls.find((c) => c.key === "POST /criminal/predict")!.body).toEqual({ text: "朋友說我推他。" });
+    expect(screen.getByText("刑事推估用的描述")).toBeInTheDocument();
+  });
+
+  it("整理過後回第 1 關改角色或案件類型，舊的整理會清掉（寫法跟著角色、類型變）", async () => {
+    mockApi({ "GET /meta/options": () => OPTIONS });
+    const user = userEvent.setup();
+    const saved = () => JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!);
+    const rewritten = { rewriteFor: "x", rewriteDraft: "原告主張", searchText: "原告主張", criminalDraft: "被告甲", criminalSearchText: "被告甲" };
+    renderApp("/start", { caseType: "unsure", text: "x", maskedText: "x", ...rewritten });
+    await user.click(screen.getByRole("button", { name: "原告：我要告對方" }));   // 點已選的：不變
+    expect(saved()).toMatchObject(rewritten);
+    await user.click(screen.getByRole("button", { name: "被告：我被告了" }));
+    expect(saved()).toMatchObject({ role: "defendant", rewriteFor: "", searchText: "", criminalSearchText: "", criminalDraft: "" });
+  });
+
+  it("整理過後改案件類型，舊的整理也會清掉", async () => {
+    mockApi({ "GET /meta/options": () => OPTIONS });
+    const user = userEvent.setup();
+    renderApp("/start", { caseType: "criminal", text: "x", maskedText: "x", rewriteFor: "x", rewriteDraft: "被告甲毆打被害人乙", searchText: "被告甲毆打被害人乙" });
+    await user.click(screen.getByRole("radio", { name: "不確定" }));
+    expect(JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!)).toMatchObject({ caseType: "unsure", rewriteFor: "", searchText: "", rewriteDraft: "" });
+  });
+
+  it("不確定：刑事那份整理失敗時民事照用，刑事留空；選「我的原文」兩份都不用", async () => {
+    mockApi({
+      "POST /intake/followup": () => ({ questions: [], source: "rules", llm_available: true }),
+      "POST /intake/rewrite": (b: { case_type: string }) => (b.case_type === "criminal"
+        ? { source: "none", fallback: "limited", added_numbers: [] }
+        : { text: "原告主張被告未還款。", source: "llm", added_numbers: [] }),
+    });
+    const user = userEvent.setup();
+    const saved = () => JSON.parse(window.sessionStorage.getItem(STORAGE_KEY)!);
+    renderAt("/confirm", <Confirm />, "/confirm?stage=6", { caseType: "unsure", text: "他欠我錢" });
+    await user.click(await screen.findByRole("button", { name: "請 AI 整理敘述" }));
+    expect(await screen.findByLabelText("民事用的寫法（可以直接修改）")).toHaveValue("原告主張被告未還款。");
+    expect(screen.getByLabelText("刑事用的寫法（可以直接修改）")).toHaveValue("");
+    expect(saved()).toMatchObject({ searchText: "原告主張被告未還款。", criminalSearchText: "" });
+    await user.type(screen.getByLabelText("刑事用的寫法（可以直接修改）"), "被告甲未還款");
+    expect(saved()).toMatchObject({ criminalSearchText: "被告甲未還款" });
+    await user.click(screen.getByRole("radio", { name: "我的原文" }));
+    expect(saved()).toMatchObject({ useRewrite: "original", searchText: "", criminalSearchText: "" });
+  });
+
+  it("被告的主張太短只提醒、不擋；空白才不能下一關", async () => {
+    mockApi({ "GET /meta/options": () => OPTIONS });
+    const user = userEvent.setup();
+    renderApp("/start?stage=2", { caseType: "civil", role: "defendant" });
+    const next = screen.getByRole("button", { name: "下一關" });
+    expect(next).toBeDisabled();
+    expect(screen.getByText("請先寫對方告你什麼。")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("對方的主張"), "朋友告我欠他五萬元。");
+    expect(next).toBeEnabled();
+    expect(screen.getByText(/字數偏少，可以先進下一關/)).toBeInTheDocument();
+    await user.click(next);
+    expect(screen.getByRole("heading", { name: /第 3 關/ })).toBeInTheDocument();
+  });
+
+  it("結果頁換成被告的角度：對方勝訴的機率、你不用賠的機率、你有提到的說法", async () => {
+    const report = {
+      ...CIVIL_REPORT, role: "defendant" as const,
+      defenses: [{ ...CIVIL_REPORT.defenses[0], user_has: true, lose_share: 0.4, n_raised: 12 }],
+    };
+    const { calls } = mockApi({ "POST /civil/report": () => report });
+    const user = userEvent.setup();
+    renderAt("/result/civil", <CivilResult />, "/result/civil", {
+      caseType: "civil", role: "defendant", text: TRAFFIC, maskedText: TRAFFIC, mids: ["侵權：交通事故"], lawyer: "yes",
+    });
+    await screen.findByRole("tab", { name: "整體結果" });
+    expect(calls[0].body).toMatchObject({ role: "defendant", defendant_has_lawyer: true, plaintiff_has_lawyer: null });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["整體結果", "可能要賠的金額", "相似判決", "證據對照", "被告的說法"]);
+    const panel = screen.getByRole("tabpanel");
+    expect(panel).toHaveTextContent("對方（原告）勝訴的機率");
+    expect(panel).toHaveTextContent("38%");
+    await user.click(screen.getByRole("tab", { name: "被告的說法" }));
+    const defense = screen.getByRole("tabpanel");
+    expect(defense).toHaveTextContent("原告也有過失");
+    expect(defense).toHaveTextContent("你有提到");
   });
 });

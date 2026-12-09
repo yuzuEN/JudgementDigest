@@ -1,5 +1,5 @@
 {
   "repo_id": "JudgementDigest/judgementdigest-artifacts",
-  "revision": "a4ab49f4bc527654d5c9e11b8a57ea3a494b1c26",
-  "folders": ["criminal_v1", "criminal_term", "civil_winloss_v1", "civil_amount_v1", "retrieval_criminal_v1", "retrieval_civil_v5"]
+  "revision": "b43682f2ca8afd53b4a6943ee83d052538ae186c",
+  "folders": ["criminal_v1", "criminal_term", "civil_winloss_v1", "civil_amount_v1", "retrieval_criminal_v2", "retrieval_civil_v7"]
 }

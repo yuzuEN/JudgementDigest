@@ -4,6 +4,7 @@
 !civil/
 !criminal/
 !retrieval/
+!annotation/
 !backend/
 !frontend/
 # 上線用的映像（deploy/server/Dockerfile）另外需要這些

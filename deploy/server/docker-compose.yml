@@ -52,6 +52,9 @@ services:
       - ts-casey
     volumes:
       - ./artifacts:/home/user/artifacts   # 模型存在主機上，重啟不用重新下載
+      - ./live:/home/user/live             # 判決導讀當場標註的快取（JD_LIVE_REASONING=on 時才寫）；重新部署也留著，已標好的不用再花錢
+    environment:
+      JD_LIVE_DIR: /home/user/live
     # 資源上限：被狂打時不會拖垮整台機器
     mem_limit: 5g
     cpus: 6

@@ -11,7 +11,7 @@ export const BRAND = "CasEY";
 export const JUDICIAL_URL = "https://judgment.judicial.gov.tw/FJUD/default.aspx";
 
 /** 頁面內容的寬度與左右留白，各頁共用。 */
-export const PAGE = "mx-auto w-full max-w-[1120px] px-4 sm:px-6";
+export const PAGE = "mx-auto w-full max-w-[1120px] px-page";
 
 function Brand() {
   return (
@@ -29,14 +29,14 @@ function Brand() {
 
 function SiteFooter({ note }: { note?: ReactNode }) {
   return (
-    <footer data-slot="site-footer" className="mt-auto border-t bg-muted pt-8 pb-10 text-[15px] text-muted-foreground">
+    <footer data-slot="site-footer" className="mt-auto border-t bg-muted pt-8 pb-10 text-hint text-muted-foreground">
       <div className={cn(PAGE, "flex flex-col gap-2")}>
-        {note ?? <p>本服務提供的是過去判決的統計參考，不是法律意見。</p>}
-        <p className="flex flex-wrap gap-x-4 gap-y-1">
-          <a href={LAF_URL} target="_blank" rel="noreferrer">法律扶助基金會</a>
-          <Link to="/guide" className="text-link underline underline-offset-3">說明與法律小知識</Link>
-          <Link to="/privacy" className="text-link underline underline-offset-3">隱私與資料使用</Link>
-          <a href={JUDICIAL_URL} target="_blank" rel="noreferrer">司法院裁判書查詢系統</a>
+        {note}
+        <p className="flex flex-wrap justify-between gap-x-4 gap-y-2 max-sm:flex-col phone:gap-y-0">
+          <a href={LAF_URL} target="_blank" rel="noreferrer" className="phone:inline-flex phone:min-h-11 phone:items-center">法律扶助基金會</a>
+          <Link to="/guide" className="text-link underline underline-offset-3 phone:inline-flex phone:min-h-11 phone:items-center">說明與法律小知識</Link>
+          <Link to="/privacy" className="text-link underline underline-offset-3 phone:inline-flex phone:min-h-11 phone:items-center">隱私與資料使用</Link>
+          <a href={JUDICIAL_URL} target="_blank" rel="noreferrer" className="phone:inline-flex phone:min-h-11 phone:items-center">司法院裁判書查詢系統</a>
         </p>
       </div>
     </footer>
@@ -61,23 +61,23 @@ export function Layout({ stage, step, scene, nav, footer, children }: {
 }) {
   const at = stage ?? (step ? STEP_TO_STAGE[step] : 0);
   return (
-    <div className="flex min-h-svh flex-col">
+    <div className="flex min-h-svh flex-col overflow-x-clip">
       <header data-slot="site-header" className="border-b bg-card">
-        <div className={cn(PAGE, "flex min-h-[68px] flex-wrap items-center gap-x-5 gap-y-3 py-2")}>
+        <div className={cn(PAGE, "flex min-h-14 flex-wrap items-center gap-x-5 gap-y-3 py-2 sm:min-h-[68px]")}>
           <Brand />
           <span className="flex-1" />
           {nav}
           <Link to="/guide" aria-label="說明與法律小知識"
-            className="inline-flex min-h-11 items-center gap-1.5 px-1.5 font-semibold text-link no-underline hover:underline">
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-1.5 font-semibold text-link no-underline hover:underline">
             <CircleHelpIcon className="size-5" aria-hidden="true" />
             <span className="max-sm:hidden">說明與法律小知識</span>
           </Link>
           <ThemeToggle />
         </div>
       </header>
-      {at > 0 && <div className={cn(PAGE, "pt-5.5")}><StageMap at={at} /></div>}
+      {at > 0 && <div className={cn(PAGE, "pt-4 sm:pt-5.5")}><StageMap at={at} /></div>}
       {scene && (
-        <div className={cn(PAGE, "pt-5.5")}>
+        <div className={cn(PAGE, "pt-4 sm:pt-5.5")}>
           <CharacterScene who={scene.who} note={scene.note}>{scene.line}</CharacterScene>
         </div>
       )}

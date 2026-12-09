@@ -24,6 +24,8 @@ COPY config.py ./
 COPY civil civil
 COPY criminal criminal
 COPY retrieval retrieval
+# 判決導讀的當場標註（backend/live_reasoning.py、backend/reasoning.py）會 import annotation；沒有它後端啟動不了
+COPY annotation annotation
 COPY backend backend
 COPY scripts/sync_civil_models.sh scripts/sync_criminal_models.sh scripts/sync_criminal_term.sh scripts/
 COPY deploy/server/nginx.conf deploy/server/start.sh deploy/server/

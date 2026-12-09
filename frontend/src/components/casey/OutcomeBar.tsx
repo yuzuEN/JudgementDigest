@@ -24,13 +24,15 @@ export function OutcomeBar({ counts, legend = true, className }: { counts: Outco
   const total = counts.win + counts.partial + counts.lose;
   return (
     <div className={cn("flex flex-col gap-2", className)}>
-      <div role="img" aria-label={outcomeSummary(counts)} className="flex h-[22px] overflow-hidden rounded-[11px] border-[1.5px] border-input bg-muted">
+      {/* 區段之間留 2px 底色間隔，相鄰兩色不會黏在一起；滑鼠移上去顯示件數 */}
+      <div role="img" aria-label={outcomeSummary(counts)}
+        className={cn("flex h-[22px] gap-[2px] overflow-hidden rounded-[11px] border-[1.5px] border-input", total > 0 ? "bg-card" : "bg-muted")}>
         {total > 0 && SEGMENTS.filter((s) => counts[s.key] > 0).map((s) => (
-          <div key={s.key} className={s.bar} style={{ width: `${(counts[s.key] / total) * 100}%` }} />
+          <div key={s.key} title={`${s.label} ${counts[s.key]} 件`} className={s.bar} style={{ flexBasis: 0, flexGrow: counts[s.key] }} />
         ))}
       </div>
       {legend && (
-        <ul className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-[15px]" aria-hidden="true">
+        <ul className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-hint" aria-hidden="true">
           {SEGMENTS.map((s) => (
             <li key={s.key} className="flex items-center gap-2">
               <span className={cn("size-[18px] flex-none rounded-[5px] border-[1.5px]", s.swatch)} />

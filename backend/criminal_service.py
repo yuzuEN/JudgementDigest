@@ -1,7 +1,7 @@
 """
 刑事：罪名、法條、刑度分布、相似判決。
 
-模型（artifacts/criminal_v1）與檢索資料（artifacts/retrieval_criminal_v1）在啟動時讀進記憶體。
+模型（artifacts/criminal_v1）與檢索資料（artifacts/retrieval_criminal_v2，沒有時 retrieval_criminal_v1）在啟動時讀進記憶體。
 沒有模型時整個刑事回傳示例資料（mock = true）；有模型、沒有檢索資料時 similar 是空清單，前端顯示「開發中」。
 相似判決只在「含預測的第一個罪名」的判決裡找，這類判決太少時才放寬到全部。
 每個罪名另外統計相似判決中含這個罪名的案件的宣告刑分布（similar_sentence），和模型推估並列。
@@ -23,6 +23,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from backend import mock
+from backend import reasoning as reasoning_store
 from criminal.models import lay_terms, service as model_service
 from retrieval import criminal as retrieval_criminal, criminal_guides
 from retrieval.engine import TfidfIndex
@@ -39,13 +40,14 @@ class CriminalService:
     def __init__(self, artifacts_dir: Path, force_mock: bool = False):
         self.model = self.meta = self.index = None
         self.db_path: Optional[Path] = None
+        self.live = None          # 當場標註「法院怎麼認定」（backend/live_reasoning.py，domain=criminal），main.create_app 依設定接上
         self.term = CriminalTermService(artifacts_dir, force_mock)
         if force_mock:
             return
         model_dir = model_service.artifact_dir(artifacts_dir)
         if (model_dir / "model.joblib").exists():
             self.model, self.meta = model_service.load(model_dir)
-        retrieval_dir = retrieval_criminal.artifact_dir(artifacts_dir)
+        retrieval_dir = retrieval_criminal.serving_dir(artifacts_dir)
         if (retrieval_dir / "index.joblib").exists():
             self.index = TfidfIndex.load(retrieval_dir / "index.joblib")
             self.db_path = retrieval_dir / "cases.sqlite"
@@ -82,7 +84,6 @@ class CriminalService:
     def report(self, text: str) -> Dict:
         if self.mock:
             return mock.criminal_report()
-        display = model_service.normalize(text)     # 共同關鍵詞只從使用者的原文取（沒換成判決用語的）
         text = self.query(text)
         charges = self.model.predict(text)
         if self.term.available:
@@ -92,9 +93,17 @@ class CriminalService:
         sim = self.index.scores(text) if self.index is not None else None
         for c in charges:
             c.update(self.sentence_stats(sim, c["name"]))
-        return {"charges": charges, "similar": self.similar(text, charges[0]["name"] if charges else None, sim=sim,
-                                                            display=display),
+            # 每個罪名各一組相似判決：使用者在罪名分頁選了別的罪名（例如模型把詐欺排在洗錢後面），
+            # 相似判決分頁跟著換。相似度只算一次，每個罪名各篩一次。
+            if self.index is not None:
+                c["similar"] = self.similar(text, c["name"], sim=sim)
+                c["search_scope"] = self.scope(c["name"])
+        top = charges[0] if charges else None
+        # 頂層的 similar、search_scope 是第一個罪名的那組（舊版前端只讀這裡）
+        return {"charges": charges,
+                "similar": top["similar"] if top and "similar" in top else self.similar(text, None, sim=sim),
                 "n_corpus": len(self.index) if self.index is not None else None,
+                "search_scope": (top or {}).get("search_scope") or (self.scope(None) if self.index is not None else None),
                 "model": self.model_info(), "mock": False}
 
     def sentence_stats(self, sim: Optional[np.ndarray], charge: str) -> Dict:
@@ -112,18 +121,25 @@ class CriminalService:
     def search(self, text: str, k: int) -> List[Dict]:
         if self.mock:
             return mock.criminal_report()["similar"][:k]
-        display, text = model_service.normalize(text), self.query(text)
-        return self.similar(text, self.model.predict(text)[0]["name"], k, display=display)
+        text = self.query(text)
+        return self.similar(text, self.model.predict(text)[0]["name"], k)
 
-    def similar(self, text: str, charge: Optional[str], n: int = N_SHOWN, sim: Optional[np.ndarray] = None,
-                display: Optional[str] = None) -> List[Dict]:
-        """text：換成判決用語的查詢；display：使用者的原文，共同關鍵詞從這裡取（沒給就用 text）。"""
+    def _allowed(self, charge: Optional[str]) -> Optional[np.ndarray]:
+        """含這個罪名的案件；太少時不限罪名。"""
+        allowed = np.array([charge in c for c in self.charges]) if charge else None
+        return None if allowed is None or allowed.sum() < MIN_SAME_CHARGE else allowed
+
+    def scope(self, charge: Optional[str]) -> Dict:
+        """相似判決是在哪個範圍裡找的：含最可能罪名的案件（夠多時）或全部案件。"""
+        allowed = self._allowed(charge)
+        return {"charge": None, "n": len(self.index)} if allowed is None else {"charge": charge, "n": int(allowed.sum())}
+
+    def similar(self, text: str, charge: Optional[str], n: int = N_SHOWN, sim: Optional[np.ndarray] = None) -> List[Dict]:
+        """text：換成判決用語的查詢。"""
         if self.index is None:
             return []
         sim = self.index.scores(text) if sim is None else sim
-        allowed = np.array([charge in c for c in self.charges]) if charge else None
-        if allowed is not None and allowed.sum() < MIN_SAME_CHARGE:
-            allowed = None
+        allowed = self._allowed(charge)
         rows, sims = self.index.top(sim, N_CANDIDATES, allowed)
         if len(rows) == 0:
             return []
@@ -135,11 +151,9 @@ class CriminalService:
             if r["summary"][:DUPLICATE_PREFIX] in seen:
                 continue
             seen.add(r["summary"][:DUPLICATE_PREFIX])
-            out.append({**self._case(r, float(s)), "_row": int(row)})
+            out.append(self._case(r, float(s)))
             if len(out) == n:
                 break
-        for case, terms in zip(out, self.index.shared_terms(text, [c.pop("_row") for c in out], display=display)):
-            case["shared_terms"] = terms
         return out
 
 
@@ -150,12 +164,14 @@ class CriminalService:
             found = self._query("SELECT text FROM full_text WHERE row = ?", (r["row"],))
             if found:
                 full_text = found[0]["text"] or ""
-        verdict = "\n".join(p["text"] for p in criminal_guides.segment(full_text)
-                            if p["function"] == "verdict" and not p["part"])
+        paragraphs = criminal_guides.segment(full_text)
+        verdict = "\n".join(p["text"] for p in paragraphs if p["function"] == "verdict" and not p["part"])
         summary = "主文：" + verdict if verdict else "未收錄主文，請查看判決原文。"
+        # 應執行刑：從主文抽；只有一罪時就是那一罪的宣告刑；抽不到時（數罪但主文沒定應執行刑）留空。沒有主文時用資料集整理的刑。
+        sentence = criminal_guides.executed_or_single(criminal_guides.sentences(paragraphs)) if verdict else r["sentence"]
         return {"source": "criminal", "case_id": r["id"], "case_number": r["case_number"], "court": r["court"],
                 "year": r["year"], "mid": "、".join(json.loads(r["charges"])), "outcome": "有罪",
-                "similarity": round(similarity, 3), "summary": summary, "sentence": r["sentence"],
+                "similarity": round(similarity, 3), "summary": summary, "sentence": sentence,
                 "url": r["url"] or None}
 
     def guide(self, case_id: int) -> Optional[Dict]:
@@ -191,8 +207,38 @@ class CriminalService:
             if found is not None and "paragraphs" in found.keys():
                 criminal = {"source": found["source"], "judgment_date": found["judgment_date"],
                             "paragraphs": json.loads(found["paragraphs"])}
-        return {"case": self._case(rows[0]), "paragraphs": [], "criminal": criminal,
+        reasoning, status = None, None
+        if criminal is not None and criminal["source"] == "judgment":
+            reasoning = self._reasoning(case_id, criminal["paragraphs"])
+            status = "done" if reasoning else (self.live.status(case_id) if self.live else "unavailable")
+            if status == "done" and reasoning is None:
+                status = "empty"       # 標完了但沒有可顯示的項目（例如整件都是 NONE），前端不再重標
+        return {"case": self._case(rows[0]), "paragraphs": [], "criminal": criminal, "reasoning": reasoning,
+                "reasoning_status": status,
                 "labeler": criminal_guides.LABELER if criminal else "summary-only", "mock": False}
+
+    def _reasoning(self, case_id: int, paragraphs: List[Dict]) -> Optional[Dict]:
+        """當場標註的快取（刑事沒有預先標好的判決）。"""
+        if self.live is None or not self.live.enabled:
+            return None
+        return reasoning_store.for_paragraphs(self.live.guide_db, case_id, paragraphs)
+
+    def live_reasoning(self, case_id: int, who: Optional[str] = None) -> Optional[Dict]:
+        """當場標註：who 給了就開始標（POST），沒給只查狀態（GET）。找不到判決回傳 None；
+        只有資料集節錄（沒有全文）的判決沒有可標的段落，回傳 unavailable。"""
+        if self.mock or self.db_path is None:
+            return None
+        guide = self.guide(case_id)
+        if guide is None:
+            return None
+        if guide["reasoning"] is not None:
+            return {"status": "done", "reasoning": guide["reasoning"]}
+        if self.live is None or guide["reasoning_status"] in (None, "unavailable"):
+            return {"status": "unavailable", "reasoning": None}
+        status = self.live.request(case_id, who) if who is not None else self.live.status(case_id)
+        if status == "done":       # 標完了但沒有可顯示的項目
+            status = "empty"
+        return {"status": status, "reasoning": None}
 
 
 
@@ -216,7 +262,7 @@ N_TERM_BUCKETS = 6
 # 訓練資料裡地址、門牌是 ○ 與 0；網站遮名用【姓名】這類標記，模型沒看過。
 # 送進模型前換成訓練資料裡的寫法。只影響模型輸入，顯示給使用者的文字不變。
 _TO_TRAINING_STYLE = [
-    (re.compile(r"【(?:姓名|關係人|原告|被告)[0-9]*】"), "甲○○"),     # 判決多人時編號：【被告2】
+    (re.compile(r"【(?:姓名|關係人|原告|被告|自訴人|代理人)[0-9]*】"), "甲○○"),     # 判決多人時編號：【被告2】
     (re.compile(r"【地址】"), "○○市○○區○○路000號"),
     (re.compile(r"【電話】"), "0000000000"),
     (re.compile(r"【身分證字號】"), "Z000000000"),

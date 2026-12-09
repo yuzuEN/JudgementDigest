@@ -15,7 +15,7 @@ API 文件（可以直接在網頁上試）：http://127.0.0.1:8000/docs
 | `main.py` | 路由（全部在 `/api` 底下） |
 | `schemas.py` | 輸入輸出格式；前端的 `frontend/src/api/types.ts` 和它一一對應 |
 | `civil_service.py` | 民事：讀模型與檢索資料，算勝訴機率、相似判決、金額範圍、證據對照、常見抗辯、判決導讀 |
-| `criminal_service.py` | 刑事：讀模型（`artifacts/criminal_v1`）與檢索資料（`artifacts/retrieval_criminal_v1`），算罪名、法條、刑度、相似判決；刑度有 ELECTRA 時用 ELECTRA（下半部 `CriminalTermService`），沒有時用 SVM；沒有模型檔時回傳示例資料 |
+| `criminal_service.py` | 刑事：讀模型（`artifacts/criminal_v1`）與檢索資料（`artifacts/retrieval_criminal_v2`，沒有時 `retrieval_criminal_v1`），算罪名、法條、刑度、相似判決；刑度有 ELECTRA 時用 ELECTRA（下半部 `CriminalTermService`），沒有時用 SVM；沒有模型檔時回傳示例資料 |
 | `followup.py` | 追問的固定題庫 |
 | `llm/` | LLM 追問，見下面的「LLM」 |
 | `quality.py` | 描述的品質檢查 |
@@ -44,13 +44,15 @@ API 文件（可以直接在網頁上試）：http://127.0.0.1:8000/docs
 讀 `artifacts/`（`config.py` 的 `ARTIFACTS_DIR`，可用環境變數 `JD_ARTIFACTS_DIR` 改）：
 
 - `civil_winloss_v1/`：`python -m civil.models.service train` 產生
-- `retrieval_civil_v5/`：`python -m retrieval.build` 產生
+- `retrieval_civil_v7/`：`python -m retrieval.build` 產生
 - `civil_amount_v1/`（選用）：`python -m civil.models.amount_service train` 產生
-- `civil_winloss_v1/`、`civil_amount_v1/`、`retrieval_civil_v5/` 也可以從 Hugging Face 下載：`scripts/sync_civil_models.sh`（見根目錄 README 的「模型檔」）
+- `civil_defense_v1/`（選用）：被告端勝敗模型，`python -m civil.models.defense_service train` 產生。沒有時，被告（`role: defendant`）的查詢改用 `civil_winloss_v1`、只看對方的主張，結果裡加一句提醒；`/api/health` 的 `defense` 是 `fallback`
+- `retrieval_civil_defense_v2/`（選用）：被告答辯的檢索索引，`python -m retrieval.defense_index build` 從 `retrieval_civil_v7` 的 sections 表產生（約 5 分鐘、600 MB）。有的話，被告寫了答辯時，相似度是主張和答辯各占一半（`search_scope.defense_used` 是 true）；沒有、或不是用目前的 `retrieval_civil_v7` 建的（`meta.json` 的 `retrieval_built_at` 對不上），被告只用對方的主張找。重建 `retrieval_civil_v7` 之後要跟著重建。`/api/health` 的 `defense_search` 表示有沒有用到
+- `civil_winloss_v1/`、`civil_amount_v1/`、`retrieval_civil_v7/` 也可以從 Hugging Face 下載：`scripts/sync_civil_models.sh`（見根目錄 README 的「模型檔」）
 - `criminal_v1/`、`retrieval_criminal_v1/`：刑事罪名、法條模型與相似判決檢索（PR #39，`python -m criminal.models.service`、`python -m retrieval.criminal` 產生）；兩個都可以從 Hugging Face 下載：`scripts/sync_criminal_models.sh`
 - `criminal_term/`：刑度 ELECTRA（6 區間，和 SVM 相同），Kaggle `term-bucket-future-seed42-20261110` 的輸出（`best.pt`、`tokenizer/`、`encoder_config/`、`experiment_summary.json`）；沒有時刑度用 SVM。從 Hugging Face 下載：`scripts/sync_criminal_term.sh`（見根目錄 README 的「模型檔」）
 
-`civil_winloss_v1/`、`retrieval_civil_v5/` 任一個不存在時，民事改回傳示例資料；沒有 `criminal_v1/` 時罪名、法條、刑度、相似判決改回傳示例資料。伺服器照樣能啟動。
+`civil_winloss_v1/`、`retrieval_civil_v7/` 任一個不存在時，民事改回傳示例資料；沒有 `criminal_v1/` 時罪名、法條、刑度、相似判決改回傳示例資料。伺服器照樣能啟動。
 
 模型的 `meta.json` 記錄訓練時的 `git_commit`（有沒 commit 的改動會加 `-dirty`）、`sklearn`、`python` 版本（`config.build_info()`）。讀模型時如果 `sklearn` 和目前安裝的不同，記錄裡會留一筆警告（`config.warn_if_other_sklearn()`）；舊的 meta 沒有這個欄位就不比對。
 
@@ -148,4 +150,4 @@ python -m retrieval.criminal_guides --db data_opendata/db --cases artifacts/retr
 - `--db` 接受多個原文 SQLite 檔案，或含 `刑事判決_全國地院_*.db` 的目錄。只讀取既有檢索樣本對應的 `full_text`，不重新抽樣。以司法院網址裡的判決 ID 對應；同一個 ID 有多件時不用。
 - 正式導讀使用 `--require-full`：全部樣本都有原文才更新。缺漏或有歧義時回報件數並保留既有導讀，不允許 CAIL fact 備援。
 - 舊版的 `--data` 仍可供開發時檢查資料集節錄，不能用來宣稱完整原文覆蓋。本機先前只有臺北 `judgments.db`，因此 88,376 件中只有 6,908 件有全文，其餘是 fact；2026-11-14 的遮名原文包已補齊這批樣本。
-- 遮名：辨識到的被告換成「被告」；有稱謂的人名（被害人、證人、共犯、會長、法官等）和列舉在後面的人名換成【關係人】，全文重複出現的姓名一併替換。支援跨行姓名及夾帶括註的人名清單；沒有稱謂或不符規則的姓名仍可能漏遮，並非完整的人名辨識。
+- 遮名（`retrieval_criminal_v2`，建資料時遮好，網站讀的時候不再猜）：只用當事人欄位遮被告、自訴人、辯護人與代理人（【被告】【自訴人】【代理人】）；法官、書記官、檢察官等換成職稱標籤；其他人名用 CKIP 人名辨識找出、保守篩選後換成【關係人】，誤遮規則表在 `retrieval/ner_fixes.tsv`。人名辨識漏掉的名字仍可能露出（見 `docs/資料版本.md`）。

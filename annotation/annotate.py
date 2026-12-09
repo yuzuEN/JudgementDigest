@@ -1,5 +1,7 @@
 """
-以 Claude API 標註 sample.py 抽出的論點單位（手冊 v0.6、prompt p6.0，民事），寫入 annotations 表。
+以 Claude API 標註 sample.py（民事，手冊 v0.9、prompt p6.3）或 sample_criminal.py（刑事，手冊 v0.14c、prompt p6.8c）
+抽出的段落，寫入 annotations 表。
+刑民自動判斷：資料庫的 batch 全部以 criminal 開頭就用刑事的 prompt 與標籤，否則用民事；也可用 --domain 指定。
 
 改寫自階段一、二的 annotate.py，保留：
   - 可中斷續跑：同一段、同一個 run_no、同一個 prompt 版本已標過就跳過，不會重複付費
@@ -44,41 +46,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config  # noqa: E402
 from annotation.sample import OUT_NAME  # noqa: E402
-from annotation.cues import MARK  # noqa: E402
-from annotation.prompts_v6 import (EV_BASIS, LABELS_CIVIL, MANUAL_VERSION, POLARITY_BY_LABEL_CIVIL,  # noqa: E402
-                                   POLARITY_CIVIL, PROMPT_VERSION, SYSTEM_CIVIL, USER_TEMPLATE)
+from annotation.quotes import (MARK, MAX_SPAN, MAX_SPAN_BY_LABEL, MIN_HEAD, MIN_TAIL,  # noqa: E402,F401
+                               resolve_quote)
+from annotation.prompts_v6 import (EV_BASIS, LABELS_CIVIL, LABELS_CRIMINAL, MANUAL_VERSION,  # noqa: E402
+                                   MANUAL_VERSION_CRIMINAL, POLARITY_BY_LABEL_CIVIL, POLARITY_CIVIL,
+                                   POLARITY_CRIMINAL, PROMPT_VERSION, PROMPT_VERSION_CRIMINAL,
+                                   SYSTEM_CIVIL, SYSTEM_CRIMINAL, USER_TEMPLATE)
 
-MAX_SPAN = 400                    # 用〔略〕還原的範圍上限（字）：避免模型把整個單位框起來
-MAX_SPAN_BY_LABEL = {"RULE": 800}  # 大前提常一次陳述好幾條法條
-MIN_HEAD = 8                       # 開頭至少幾個字：開頭是往回找的，太短（例如「原告」）容易對到別處
-MIN_TAIL = 4                       # 結尾至少幾個字：結尾先找、而且常是短結論（「並不可採」）
+# 刑民各自的 prompt、標籤、polarity 清單與版本號；刑事只有 EV 有傾向，其他標籤都填 null。
+# 刑事的版本號獨立（p6.1c 起），刑事、民事的 prompt 各自改版、互不影響
+DOMAINS = {
+    "civil": {"system": SYSTEM_CIVIL, "labels": LABELS_CIVIL, "polarity": POLARITY_CIVIL,
+              "by_label": POLARITY_BY_LABEL_CIVIL, "manual_version": MANUAL_VERSION, "prompt_version": PROMPT_VERSION},
+    "criminal": {"system": SYSTEM_CRIMINAL, "labels": LABELS_CRIMINAL, "polarity": POLARITY_CRIMINAL,
+                 "by_label": {"EV": ["有利被告", "不利被告", "中性"]},
+                 "manual_version": MANUAL_VERSION_CRIMINAL, "prompt_version": PROMPT_VERSION_CRIMINAL},
+}
 
 
-def resolve_quote(quote: str, para: str, label: str = None, min_head: int = MIN_HEAD, min_tail: int = MIN_TAIL):
-    """
-    引文在單位原文裡的完整範圍 (start, end)；找不到或不合法回傳 None。
-      1. 整段比對：原文本來就含有省略號的引文，也會在這一步直接找到
-      2. 有一個〔略〕：切成開頭、結尾。先找結尾，再往回找最靠近、而且在結尾之前結束的開頭，
-         這樣切出來的是最短的範圍，不會把兩個請求混在一起；結尾出現好幾次時依序試
-    """
-    if not quote:
-        return None
-    i = para.find(quote)
-    if i >= 0:
-        return (i, i + len(quote))
-    if quote.count(MARK) != 1:
-        return None
-    head, tail = (x.strip() for x in quote.split(MARK))
-    if len(head) < min_head or len(tail) < min_tail:
-        return None
-    max_span = MAX_SPAN_BY_LABEL.get(label, MAX_SPAN)
-    e = para.find(tail)
-    while e >= 0:
-        s = para.rfind(head, 0, e)
-        if s >= 0 and e + len(tail) - s <= max_span:
-            return (s, e + len(tail))
-        e = para.find(tail, e + 1)
-    return None
+def detect_domain(con: sqlite3.Connection) -> str:
+    """paragraphs 的 batch 全部以 criminal 開頭（sample_criminal.py 寫的）→ 刑事，否則民事。"""
+    batches = [r[0] or "" for r in con.execute("SELECT DISTINCT batch FROM paragraphs")]
+    return "criminal" if batches and all(b.startswith("criminal") for b in batches) else "civil"
+
+
 
 MODEL = "claude-sonnet-5-5"
 # 美元／百萬 token（https://platform.claude.com/docs/en/about-claude/pricing）
@@ -134,12 +125,17 @@ def check_polarity(code: str, polarity, valid_polarity=POLARITY_CIVIL, by_label=
     return polarity
 
 
-def parse_response(raw: str, para: str, valid_labels=LABELS_CIVIL, valid_polarity=POLARITY_CIVIL) -> list:
+def parse_response(raw: str, para: str, valid_labels=LABELS_CIVIL, valid_polarity=POLARITY_CIVIL,
+                   domain: str = None) -> list:
     """
     模型回應 → 要寫入的標籤列 [(label, polarity, quote, confidence, quote_valid, subtype), ...]。
     subtype：EV 的 basis（明示評價／依證據推論），其他標籤為 None。
-    找不到可用的 JSON 回傳 [PARSE_ERROR]。
+    找不到可用的 JSON 回傳 [PARSE_ERROR]。domain 給了（civil／criminal）就用該領域的標籤與 polarity 清單。
     """
+    by_label = POLARITY_BY_LABEL_CIVIL
+    if domain is not None:
+        d = DOMAINS[domain]
+        valid_labels, valid_polarity, by_label = d["labels"], d["polarity"], d["by_label"]
     obj = last_labels_json(raw)
     if obj is None or not isinstance(obj.get("labels"), list):
         return [PARSE_ERROR]
@@ -150,7 +146,9 @@ def parse_response(raw: str, para: str, valid_labels=LABELS_CIVIL, valid_polarit
         code = item.get("code", "")
         quote = item.get("quote") or ""
         valid = 1 if code == "NONE" else int(resolve_quote(quote, para, code) is not None)
-        polarity = check_polarity(code, item.get("polarity"), valid_polarity)
+        polarity = check_polarity(code, item.get("polarity"), valid_polarity, by_label)
+        if domain == "criminal" and code not in by_label and polarity and not polarity.startswith("INVALID:"):
+            polarity = None   # 刑事只有 EV 有傾向；其他標籤多填的傾向直接清掉（v0.10c 抽查：SENT 9034 填了「不利被告」）
         subtype = None
         if code == "EV":
             basis = item.get("basis")
@@ -183,13 +181,14 @@ def reparse(db: Path) -> tuple:
     """
     with closing(sqlite3.connect(db)) as con:
         ensure_subtype(con)
+        domain = detect_domain(con)
         failed = con.execute(
             "SELECT DISTINCT a.sample_id, a.annotator, a.run_no, a.manual_version, a.prompt_version, "
             "a.raw_response, a.created_at, p.para_text FROM annotations a JOIN paragraphs p USING (sample_id) "
             "WHERE a.label = 'PARSE_ERROR'").fetchall()
         fixed = 0
         for sid, annotator, run, manual, prompt, raw, created, para in failed:
-            rows = parse_response(raw, para)
+            rows = parse_response(raw, para, domain=domain)
             if rows[0][0] == "PARSE_ERROR":
                 continue
             con.execute("DELETE FROM annotations WHERE sample_id = ? AND annotator = ? AND run_no = ? "
@@ -232,6 +231,10 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只印出第一段的 prompt，不呼叫 API")
     ap.add_argument("--budget", type=float, default=4.0, help="本次估算花費超過此金額（美元）就停止")
     ap.add_argument("--max-tokens", type=int, default=4000, help="thinking 區塊也算輸出 token，要留足夠空間")
+    ap.add_argument("--domain", choices=sorted(DOMAINS), default=None,
+                    help="civil／criminal；不給就依資料庫自動判斷（sample_criminal.py 抽的是刑事）")
+    ap.add_argument("--allow-mixed", action="store_true",
+                    help="資料庫已有別的 prompt 版本的標註、還沒有目前版本時，仍然繼續（預設停下來，避免標錯資料庫）")
     ap.add_argument("--reparse", action="store_true",
                     help="不呼叫 API：用已存的原始回應重新解析之前的 PARSE_ERROR，並依目前規則重新判定所有引文")
     args = ap.parse_args()
@@ -243,9 +246,22 @@ def main():
 
     con = sqlite3.connect(args.db)
     ensure_subtype(con)
+    domain = args.domain or detect_domain(con)
+    system = DOMAINS[domain]["system"]
+    manual_version, prompt_version = DOMAINS[domain]["manual_version"], DOMAINS[domain]["prompt_version"]
+    print(f"領域：{'刑事' if domain == 'criminal' else '民事'}（手冊 {manual_version}、prompt {prompt_version}）")
+    print(f"資料庫：{args.db}")
+    # 刑事 v0.9c 試做時把 p6.3c 標進了 v3 的資料庫（v3 已有 p6.2c），v4 一段都沒標。
+    # 資料庫裡只有別的版本、還沒有目前版本，多半是 --db 給錯了：先停下來
+    versions = [r[0] for r in con.execute("SELECT DISTINCT prompt_version FROM annotations")]
+    if versions and prompt_version not in versions and not args.allow_mixed:
+        # 先關連線再停：Windows 不能刪除還開著的檔案，沒關的話呼叫端（測試的暫存目錄）會刪不掉（WinError 32）
+        con.close()
+        raise SystemExit(f"這個資料庫已有 {', '.join(versions)} 的標註，還沒有 {prompt_version}：可能標錯資料庫了。"
+                         f"確定要在同一個資料庫用新版本再標一次，請加 --allow-mixed")
     done = {r[0] for r in con.execute(
         "SELECT DISTINCT sample_id FROM annotations WHERE annotator = ? AND run_no = ? AND prompt_version = ?",
-        (MODEL, args.run_no, PROMPT_VERSION))}
+        (MODEL, args.run_no, prompt_version))}
     todo = [r for r in con.execute(
         "SELECT sample_id, prev_text, para_text, next_text FROM paragraphs ORDER BY sample_id")
         if r[0] not in done]
@@ -259,7 +275,7 @@ def main():
         if todo:
             sid, prev, para, nxt = todo[0]
             print(f"\n===== sample_id {sid} =====")
-            print(SYSTEM_CIVIL[:300], "⋯\n-----")
+            print(system[:300], "⋯\n-----")
             print(USER_TEMPLATE.format(prev=prev, target=para, next=nxt))
         return
     if not todo:
@@ -279,7 +295,7 @@ def main():
             try:
                 resp = client.messages.create(
                     model=MODEL, max_tokens=args.max_tokens,
-                    system=[{"type": "text", "text": SYSTEM_CIVIL, "cache_control": {"type": "ephemeral"}}],
+                    system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                     messages=[{"role": "user", "content": USER_TEMPLATE.format(prev=prev, target=para, next=nxt)}],
                 )
                 break
@@ -297,10 +313,10 @@ def main():
                  + u.output_tokens * PRICE["output"]) / 1e6
 
         raw = "".join(b.text for b in resp.content if b.type == "text").strip()
-        rows = parse_response(raw, para)
+        rows = parse_response(raw, para, domain=domain)
         now = datetime.now().isoformat()
-        con.executemany(INSERT, [(sid, MODEL, args.run_no, lab, pol, q, conf, v, sub, MANUAL_VERSION,
-                                  PROMPT_VERSION, raw, now) for lab, pol, q, conf, v, sub in rows])
+        con.executemany(INSERT, [(sid, MODEL, args.run_no, lab, pol, q, conf, v, sub, manual_version,
+                                  prompt_version, raw, now) for lab, pol, q, conf, v, sub in rows])
         con.commit()  # 每段都存，中斷也不會丟
         n_ok += rows[0][0] != "PARSE_ERROR"
         n_fail += rows[0][0] == "PARSE_ERROR"
@@ -312,7 +328,7 @@ def main():
         "SELECT COUNT(*) FROM annotations WHERE run_no = ? AND prompt_version = ? "
         "AND (label = 'PARSE_ERROR' OR label LIKE 'INVALID:%' OR polarity LIKE 'INVALID:%' "
         "OR subtype LIKE 'INVALID:%' OR quote_valid = 0)",
-        (args.run_no, PROMPT_VERSION)).fetchone()[0]
+        (args.run_no, prompt_version)).fetchone()[0]
     print(f"\n完成 {n_ok} 段、失敗 {n_fail} 段，估算花費 ${cost:.3f}（實際以 Console 的 Usage 為準）")
     print(f"本 run 解析失敗、不合法或引文驗證失敗的列數：{bad}")
     con.close()

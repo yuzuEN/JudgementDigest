@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from annotation import prompts_v5, prompts_v6  # noqa: E402
 from annotation.annotate import check_polarity, parse_response, reparse, resolve_quote, revalidate  # noqa: E402
 from annotation.cues import CUES, INTEREST_SERVICE, MARK, cue_hits, quote_anchored  # noqa: E402
-from annotation.sample import MAX_UNIT, SCHEMA, build_sample, used_case_ids  # noqa: E402
+from annotation.sample import FIRST_ID, MAX_UNIT, SCHEMA, build_sample, used_case_ids  # noqa: E402
 from annotation.spot_check import (COL, concl_directions, export, majority, outcome_flag,  # noqa: E402
                                    score, wilson)
 from annotation.structure import units  # noqa: E402
@@ -96,7 +96,7 @@ class TestSample(unittest.TestCase):
         # 加抽的單位一定含有該類線索
         for batch, text in read(self.out, "SELECT batch, para_text FROM paragraphs WHERE batch LIKE 'enriched:%'"):
             self.assertRegex(text, CUES[batch.split(":")[1]])
-        self.assertEqual(min(r[0] for r in read(self.out, "SELECT sample_id FROM paragraphs")), 4001)
+        self.assertEqual(min(r[0] for r in read(self.out, "SELECT sample_id FROM paragraphs")), FIRST_ID)
 
     def test_exclude_previous_rounds(self):
         """新一輪不能再抽到先前各輪用過的判決。"""
@@ -110,6 +110,28 @@ class TestSample(unittest.TestCase):
         self.assertFalse(new & used)
         self.assertEqual(min(r[0] for r in read(out2, "SELECT sample_id FROM paragraphs")), 4001)
         self.assertEqual(used_case_ids([Path(self.tmp.name) / "不存在.sqlite"]), set())
+
+    def test_missing_exclude_stops(self):
+        """v0.7：--exclude 列的資料庫不存在就停下來，不再默默略過（路徑打錯時會少排除一輪）。"""
+        from annotation.sample import require_existing
+        build_sample(self.cases, self.out, n_random=6, n_enriched=2, seed=1)
+        require_existing([self.out])                                     # 存在：不停
+        with self.assertRaises(SystemExit) as e:
+            require_existing([self.out, Path(self.tmp.name) / "不存在.sqlite"])
+        self.assertIn("不存在.sqlite", str(e.exception))
+
+    def test_refuse_resample_over_annotations(self):
+        """v0.7：資料庫已經有標註時不能重抽（重抽會刪掉段落，留下對不到的標註）；還沒標註的照樣可以重抽。"""
+        build_sample(self.cases, self.out, n_random=6, n_enriched=2, seed=1)
+        build_sample(self.cases, self.out, n_random=6, n_enriched=2, seed=1)   # 沒有標註：可以重抽
+        with closing(sqlite3.connect(self.out)) as con:
+            sid = con.execute("SELECT MIN(sample_id) FROM paragraphs").fetchone()[0]
+            con.execute(INSERT, (sid, "m", 1, "NONE", None, "", "high", 1, None, "v0.7", "p6.1", "{}", "t"))
+            con.commit()
+        with self.assertRaises(SystemExit) as e:
+            build_sample(self.cases, self.out, n_random=6, n_enriched=2, seed=1)
+        self.assertIn("已經有標註", str(e.exception))
+        self.assertEqual(read(self.out, "SELECT COUNT(*) FROM annotations")[0][0], 1)
 
     def test_same_seed_same_sample(self):
         build_sample(self.cases, self.out, n_random=6, n_enriched=2, seed=7)
@@ -409,7 +431,7 @@ class TestCuesAndPrompts(unittest.TestCase):
             self.assertIn(f"【{label}", P.SYSTEM_CIVIL)
         for label in P.LABELS_CRIMINAL[:-1]:
             self.assertIn(f"【{label}", P.SYSTEM_CRIMINAL)
-        self.assertEqual((P.MANUAL_VERSION, P.PROMPT_VERSION), ("v0.6", "p6.0"))
+        self.assertEqual((P.MANUAL_VERSION, P.PROMPT_VERSION), ("v0.9", "p6.3"))          # 民事 v0.9 起
         self.assertEqual((prompts_v5.MANUAL_VERSION, prompts_v5.PROMPT_VERSION), ("v0.5", "p5.1"))  # 舊版保留不動
         for label in ("CONCL", "HI"):
             self.assertIn(label, P.LABELS_CIVIL)
@@ -442,6 +464,7 @@ class TestCuesAndPrompts(unittest.TestCase):
             self.assertTrue(quote_anchored("CONCL", t), t)
         self.assertFalse(quote_anchored("CONCL", "請求被告給付積欠之租金33,000元，併主張自起訴狀繕本送達翌日"))  # 只引到請求內容
         self.assertTrue(quote_anchored("EV", "原告此部分主張與其提出之上開會議資料所載內容相左，實難採信"))
+        self.assertTrue(quote_anchored("EV", "是認被告就此部分之主張，難為憑採"))   # v0.6 抽查 4113
         self.assertFalse(quote_anchored("EV", "此有除戶戶籍謄本、繼承系統表、本院公告、上開裁定在卷可稽"))  # 只列舉證據
         self.assertTrue(quote_anchored("RULE", "法院對於慰撫金之量定，應斟酌實際加害情形"))
         self.assertNotIn("SUB", cue_hits("即屬有據"))   # CONCL 的用語不能被 SUB 的新寫法吃掉

@@ -111,11 +111,11 @@ class TestRetrieval(unittest.TestCase):
             self.assertEqual(sorted(corpus.charges.str[0].value_counts().tolist()), [5, 5])
             self.assertFalse(corpus.text.str.contains("王大明").any())
 
-    def test_named_third_parties_keep_only_surname(self):
-        text = "被告徒手竊取由店經理賴美君所管領之商品，經警員林建丞到場，賴美君報警。"
-        self.assertEqual(retrieval_criminal.masked(text, []),
-                         "被告徒手竊取由店經理賴○○所管領之商品，經警員林○○到場，賴○○報警。")
-        self.assertEqual(retrieval_criminal.masked("在羅智平加盟經營之全家便利商店", []), "在羅○○加盟經營之全家便利商店")
+    def test_only_defendants_are_masked(self):
+        # 只遮資料集的被告名單；不再用稱謂猜第三人（「被害人施用海洛因」的「施用海」以前會被當成名字）
+        text = "王大明徒手竊取由店經理賴美君所管領之商品，經警員林建丞到場；被害人施用海洛因。"
+        self.assertEqual(retrieval_criminal.masked(text, ["王大明"]),
+                         "被告徒手竊取由店經理賴美君所管領之商品，經警員林建丞到場；被害人施用海洛因。")
 
 
 class TestTrainedModel(unittest.TestCase):
@@ -135,7 +135,11 @@ class TestTrainedModel(unittest.TestCase):
         self.assertTrue(0 < charges[0]["probability"] <= 1)
         self.assertEqual([b["label"] for b in charges[0]["sentence"]], service.BUCKETS)
         self.assertAlmostEqual(sum(b["share"] for b in charges[0]["sentence"]), 1.0, places=5)
-        self.assertLessEqual(len(charges), service.MAX_SHOWN)
+        # 至少 3 個；機率到 50% 的全部都列
+        probs = [c["probability"] for c in charges]
+        self.assertGreaterEqual(len(charges), min(service.MIN_SHOWN, len(self.model.charge_mlb.classes_)))
+        self.assertEqual(probs, sorted(probs, reverse=True))
+        self.assertTrue(all(p >= service.SHOWN_THRESHOLD for p in probs[service.MIN_SHOWN:]))
 
     def test_platform_metrics(self):
         with tempfile.TemporaryDirectory() as d:

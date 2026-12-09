@@ -1,0 +1,29 @@
+# 刑事全文 CKIP 人名辨識的誤遮規則表（retrieval/criminal_fulltext.py 建包時讀，先套規則再取代）
+# 欄位以 tab 分隔：type	name	replacement	jid	note
+#   type=fix：辨識結果 name 切錯了，改遮 replacement（人工確認過，不再經過出現件數等篩選）
+#   type=exclude：name 不是人名，不遮
+#   jid 留空是全部判決都套；填了只套那一件
+# 原則是「寧可少遮、不要誤遮」：拿不準的寫 exclude。
+# 名字第二字是「所、於」或第三字是「所、係、及、因、與、而、對、將、向」的，程式已經一律不遮（_glued），不用寫在這裡。
+type	name	replacement	jid	note
+fix	賀所騎	白鈞賀	KLDM,113,基簡,1108,20240923,1	「告訴人白鈞賀所騎乘機車」切成「賀所騎」
+exclude	唐老大				暱稱（「暱稱『唐老大』Line」）
+exclude	王董在				「王董在等你的回」：稱呼＋動詞
+exclude	余之陳				「被告柯貞余之陳述」：名字尾字＋之陳述
+exclude	陳作為				「庭陳作為證據」
+exclude	陳行為				「自陳行為時知悉」
+exclude	秦之行				「湛榮秦之行為人」
+exclude	許復為				「許復為警在臺南查獲」：時許＋復為
+exclude	許日為				「時許日為警查獲」
+exclude	盧億並				「逮捕盧億並扣得」：名字＋並
+exclude	陳員並				「陳員並自陳」
+exclude	賈與鄭				「賈與鄭雙方身高」
+exclude	張固為				「1 張固為被告犯罪所用」：量詞「張」＋固為
+exclude	張皆為				「1 張皆為被告所有」
+exclude	張員為				「張員為智能障礙」：量詞＋員為
+exclude	張宏為				「質問張宏為何要出言」：名字＋為何
+exclude	張立為				「張立，做為張立為曾俊翔」：名字＋為
+exclude	劉英為				「被告劉英為使涉犯」：名字＋為使
+exclude	莊建為				「被告莊建為使涉犯」：名字＋為使
+exclude	曾努力			「被告曾努力贏得國內大小賽事」：曾＋努力
+exclude	陳國忠		TNDM,106,訴,605,20170818,1	「自陳國忠畢業」：自陳＋國中（錯字）；別件可能是真名，只限這件

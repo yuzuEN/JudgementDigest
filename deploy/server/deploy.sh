@@ -18,7 +18,7 @@ compose=(docker compose -f "$CASEY_HOME/docker-compose.yml")
 export CASEY_UID="$(id -u)" CASEY_GID="$(id -g)"
 
 [ -f "$CASEY_HOME/.env" ] || { echo "找不到 $CASEY_HOME/.env，先照 docs/部署.md 建立（範本 deploy/server/.env.example）" >&2; exit 1; }
-mkdir -p "$CASEY_HOME/artifacts"
+mkdir -p "$CASEY_HOME/artifacts" "$CASEY_HOME/live"
 mkdir -p -m 700 "$CASEY_HOME/ts-state"
 if [ ! -s "$CASEY_HOME/ts-state/tailscaled.state" ] && ! grep -qs '^TS_AUTHKEY=tskey-' "$CASEY_HOME/ts.env"; then
   echo "注意：ts-casey 還沒登入過 tailnet，$CASEY_HOME/ts.env 也沒有 TS_AUTHKEY。" >&2
