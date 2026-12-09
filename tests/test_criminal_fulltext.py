@@ -86,6 +86,83 @@ class TestCandidateNames(unittest.TestCase):
         self.assertEqual(sorted(got), sorted(["歐陽志明", "黎氏映雪", "陳小華"]))
 
 
+class TestGlued(unittest.TestCase):
+    def test_names_glued_to_function_words_are_dropped(self):
+        from retrieval.criminal_fulltext import candidate_names
+        got = candidate_names(["賀所騎", "于浩所", "吳有因", "劉因民", "吳之佑", "侯永為"])
+        self.assertEqual(sorted(got), sorted(["劉因民", "吳之佑", "侯永為"]))
+
+
+class TestFixes(unittest.TestCase):
+    RULES = [{"type": "fix", "name": "賀所騎", "replacement": "白鈞賀", "jid": "J1", "note": ""},
+             {"type": "exclude", "name": "唐老大", "replacement": "", "jid": "", "note": ""}]
+
+    def test_fix_only_for_its_judgment_and_exclude_everywhere(self):
+        from retrieval.criminal_fulltext import apply_fixes
+        self.assertEqual(apply_fixes(["賀所騎", "唐老大", "陳小華"], "J1", self.RULES), (["白鈞賀", "陳小華"], {"白鈞賀"}))
+        self.assertEqual(apply_fixes(["賀所騎", "唐老大"], "J2", self.RULES), (["賀所騎"], set()))
+
+    def test_fixed_name_is_masked_even_if_filters_would_drop_it(self):
+        from retrieval.criminal_fulltext import apply_fixes
+        text = "撞擊告訴人白鈞賀所騎乘機車，暱稱「唐老大」之人在場。"
+        names, forced = apply_fixes(["賀所騎", "唐老大"], "J1", self.RULES)
+        others = third_parties(names, text, {"被告": []}, allowed=set(), forced=forced)
+        self.assertEqual(mask_by_parties(text, {}, others), "撞擊告訴人【關係人】所騎乘機車，暱稱「唐老大」之人在場。")
+
+    def test_repo_rule_file_loads(self):
+        from retrieval.criminal_fulltext import load_fixes
+        rules = load_fixes()
+        self.assertTrue(any(r["type"] == "fix" and r["replacement"] == "白鈞賀" for r in rules))
+        self.assertTrue(any(r["type"] == "exclude" and r["name"] == "唐老大" for r in rules))
+
+    def test_bad_rule_is_rejected(self):
+        from retrieval.criminal_fulltext import load_fixes
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixes.tsv"
+            path.write_text("type\tname\treplacement\tjid\tnote\nfix\t賀所騎\t\t\t\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_fixes(path)
+
+
+class TestOfficers(unittest.TestCase):
+    TEXT = ("本案經檢察官黃彥翔提起公訴，檢察官毛麗雅到庭執行職務。證人陳小華到庭。\n"
+            "中 華 民 國 112 年 12 月 28 日\n"
+            "刑事第十二庭 審判長法 官 張瑞德\n"
+            "法 官 李依\n達\n"
+            "以上正本證明與原本無異。\n"
+            "書記官 鄭瓊琳\n"
+            "通譯 林美玉　王大同\n")
+
+    def test_titles_and_signature(self):
+        from retrieval.criminal_fulltext import officer_names
+        names = ["黃彥翔", "毛麗雅", "陳小華", "張瑞德", "李依達", "鄭瓊琳", "林美玉", "王大同"]
+        got = officer_names(self.TEXT, names, {"被告": []})
+        self.assertEqual(got, {"檢察官": ["黃彥翔", "毛麗雅"], "法官": ["張瑞德", "李依達"], "書記官": ["鄭瓊琳"],
+                               "通譯": ["林美玉"], "司法人員": ["王大同"]})
+
+    def test_officer_tags_and_numbering(self):
+        from retrieval.criminal_fulltext import officer_names
+        names = ["黃彥翔", "毛麗雅", "陳小華", "張瑞德", "李依達", "鄭瓊琳"]
+        officers = officer_names(self.TEXT, names, {"被告": []})
+        out = mask_by_parties(self.TEXT, {}, ["陳小華"], officers)
+        self.assertIn("本案經檢察官【檢察官1】提起公訴，檢察官【檢察官2】到庭", out)
+        self.assertIn("審判長法 官 【法官1】", out)
+        self.assertIn("法 官 【法官2】", out)
+        self.assertIn("書記官 【書記官】", out)
+        self.assertIn("證人【關係人】到庭", out)
+        self.assertNotIn("【關係人1】", out)
+
+    def test_signature_and_prosecutor_sentence_without_ner(self):
+        # 人名辨識漏掉署名區的名字時，照判決的固定格式找：署名行、「檢察官X提起公訴」
+        from retrieval.criminal_fulltext import officer_names
+        got = officer_names(self.TEXT, [], {"被告": []})
+        self.assertEqual(got, {"檢察官": ["黃彥翔", "毛麗雅"], "法官": ["張瑞德"], "書記官": ["鄭瓊琳"]})
+
+    def test_parties_are_not_officers(self):
+        from retrieval.criminal_fulltext import officer_names
+        self.assertEqual(officer_names("法 官 張瑞德", ["張瑞德"], {"被告": ["張瑞德"]}), {})
+
+
 class TestAllowedNames(unittest.TestCase):
     def test_frequent_names_and_common_word_prefixes_are_dropped(self):
         from retrieval.criminal_fulltext import allowed_names

@@ -52,6 +52,33 @@ _NOT_THIRD_PARTY = re.compile(
     r"簡易|審判|程序|陳述|供述|筆錄|鑑定|自白|犯罪|共犯|累犯|竊盜|詐欺|洗錢|傷害|酒駕|駕駛|車輛|機車|"
     r"(?:大哥|大姐|大姊|小姐|先生|太太|老師|阿姨|老闆|哥哥|姐姐|姊姊)$")     # 「楊大哥」是稱呼，不是名字
 
+# 人名辨識的名字第二、三個字是這些虛詞時，多半是名字黏了後面的字（「白鈞賀所騎乘」→「賀所騎」、
+# 「核被告于浩所為」→「于浩所」、「吳有因而人車倒地」→「吳有因」），真名很少這樣寫，一律不遮
+_GLUED_SECOND = set("所於")
+_GLUED_THIRD = set("所係及因與而對將向")
+
+# 司法人員：名字緊接在職稱後面（「法 官 李依達」「書記官 蕭妙如」「檢察官黃彥翔提起公訴」），換成職稱標籤，不當【關係人】
+OFFICER_TITLES = (("審判長", "法官"), ("受命法官", "法官"), ("陪席法官", "法官"), ("法官", "法官"),
+                  ("司法事務官", "司法事務官"), ("檢察事務官", "檢察事務官"), ("檢察官", "檢察官"),
+                  ("書記官", "書記官"), ("通譯", "通譯"))
+_TITLE_ROLE = dict(OFFICER_TITLES)
+_SP = r"[ 　\n]*"
+_TITLE_RE = "|".join(_SP.join(t) for t, _ in sorted(OFFICER_TITLES, key=lambda x: -len(x[0])))
+# 署名區的一行：「嘉義簡易庭 法 官 李依達」「書記官 蕭妙如」；這附近沒緊接職稱的人名辨識名字當【司法人員】
+_SIGNATURE_LINE = re.compile(r"(?m)^[^\n]{0,20}(?:法[ 　]*官|書[ 　]*記[ 　]*官|審[ 　]*判[ 　]*長)[ 　]+\S")
+# 不靠人名辨識、照判決的固定格式找司法人員（人名辨識常漏掉署名區的名字）：
+#   署名行「法 官 張瑞德」「書記官 鄭瓊琳」「審判長法 官 胡堅勤」：職稱後面空白，名字後面是行尾、空白或下一個職稱
+#   「本案經檢察官黃彥翔提起公訴，檢察官毛麗雅到庭執行職務」
+# 只收三、四個字的名字（兩個字的全文取代容易換到一般詞）
+_HAN3 = r"([一-鿿㐀-䶿]{3,4})"
+_SIGNED = re.compile(r"(?m)^[^\n]{0,20}?((?:審[ 　]*判[ 　]*長)?(?:法[ 　]*官|書[ 　]*記[ 　]*官|通[ 　]*譯))[ 　]+"
+                     + _HAN3 + r"(?=[ 　]*(?:\n|$|法[ 　]*官|書[ 　]*記[ 　]*官))")
+_PROSECUTOR_SENTENCE = re.compile(r"檢察官" + _HAN3 + r"(?=提起公訴|聲請簡易判決|聲請以簡易判決|追加起訴|提起自訴|到庭執行職務|偵查起訴)")
+OFFICER_ROLES = ("法官", "司法事務官", "檢察事務官", "檢察官", "書記官", "通譯", "司法人員")
+
+# 誤遮規則表（進 git，可人工維護）：fix（錯誤切分 → 正確名字）與 exclude（不是人名，不遮），可限定某件判決的 jid
+FIXES_PATH = Path(__file__).with_name("ner_fixes.tsv")
+
 # 當事人欄位：多人以「；」「、」等分隔；「王 韡」這種字中間有空白的名字不能在空白處切開
 _SPLIT = re.compile(r"[；;、,，]+")
 # 代理人欄位可能帶稱謂：「自訴代理人 宋明政」「被告兼下一人；陳晁遠」
@@ -102,16 +129,20 @@ def party_lists(row: Dict) -> Dict[str, List[str]]:
     return out
 
 
-def mask_by_parties(text: str, parties: Dict[str, List[str]], others: Iterable[str] = ()) -> str:
-    """當事人欄位裡的名字換成角色標籤；others（人名辨識找到的第三人，依出現順序）換成【關係人】。
-    其餘個資用 mask() 的規則。名字中間可以有換行或空白。"""
+def mask_by_parties(text: str, parties: Dict[str, List[str]], others: Iterable[str] = (),
+                    officers: Optional[Dict[str, List[str]]] = None) -> str:
+    """當事人欄位裡的名字換成角色標籤；officers（{職稱: 名字}，見 officer_names）換成【法官】【書記官】…；
+    others（人名辨識找到的第三人，依出現順序）換成【關係人】。其餘個資用 mask() 的規則。名字中間可以有換行或空白。"""
     text = text or ""
     party_tags = {}
     for role in ("被告", "自訴人", "代理人"):
         for name, tag in _role_tags(parties.get(role, []), role).items():
             party_tags.setdefault(name, tag)
+    for role in OFFICER_ROLES:
+        for name, tag in _role_tags((officers or {}).get(role, []), role).items():
+            party_tags.setdefault(name, tag)
     other_tags = {n: t for n, t in _role_tags(others, "關係人").items() if n not in party_tags}
-    # 先換當事人，換成私用區的記號，再換第三人：人名辨識的名字不能切進當事人的名字
+    # 先換當事人與司法人員，換成私用區的記號，再換第三人：人名辨識的名字不能切進當事人的名字
     # （「賭金歸林妙賢所有」：先換「金歸林」會留下「賭【關係人】妙賢」，被告的名露出、「金」被吃掉）
     order = list(party_tags)
     text = _replace(text, {n: f"\ue000{k}\ue001" for k, n in enumerate(order)})
@@ -144,7 +175,72 @@ def candidate_names(names: Iterable[str]) -> List[str]:
     民事的 usable_person_names 不給 rare_two_char、common_words：兩個字的、名字中間有「伊」的都不收。"""
     return [n for n in usable_person_names(names, set(), None)
             if (len(n) == 3 and n[0] in _YI_SURNAMES or len(n) == 4 and _four_char_name(n))
-            and not _NOT_THIRD_PARTY.search(n)]
+            and not _NOT_THIRD_PARTY.search(n) and not _glued(n)]
+
+
+def _glued(n: str) -> bool:
+    return n[1] in _GLUED_SECOND or (len(n) == 3 and n[2] in _GLUED_THIRD)
+
+
+def load_fixes(path: Path = FIXES_PATH) -> List[Dict[str, str]]:
+    """讀誤遮規則表（tab 分隔，# 開頭是註解）：type、name、replacement、jid、note。"""
+    rules = []
+    if not path.exists():
+        return rules
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = (line.split("\t") + [""] * 5)[:5]
+        if cols[0] == "type":
+            continue
+        kind, name, repl, jid, note = (c.strip() for c in cols)
+        if kind not in ("fix", "exclude") or not name or (kind == "fix" and not repl):
+            raise ValueError(f"{path} 的規則格式不對：{line!r}")
+        rules.append({"type": kind, "name": name, "replacement": repl, "jid": jid, "note": note})
+    return rules
+
+
+def apply_fixes(names: Iterable[str], jid: str, rules: List[Dict[str, str]]) -> "tuple[List[str], set]":
+    """套誤遮規則表：exclude 的名字拿掉；fix 的名字換成正確的名字。回傳（名字, fix 換上的名字）。
+    fix 換上的名字是人工確認過的，之後不再經過出現件數等篩選（見 third_parties 的 forced）。"""
+    out, forced = [], set()
+    for n in names:
+        rule = next((r for r in rules if r["name"] == n and r["jid"] in ("", jid)), None)
+        if rule is None:
+            out.append(n)
+        elif rule["type"] == "fix":
+            out.append(rule["replacement"])
+            forced.add(rule["replacement"])
+    return out, forced
+
+
+def officer_names(text: str, names: Iterable[str], parties: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """人名辨識的名字裡，判決裡緊接在職稱後面的（「法 官 李依達」「檢察官黃彥翔」）→ {職稱: [名字]}；
+    沒緊接職稱、但出現在署名區那一行附近的 →「司法人員」。當事人不算。"""
+    party = [n for ns in parties.values() for n in ns]
+    names = [n for n in dict.fromkeys(names) if not any(n in p or p in n for p in party)]
+    found: Dict[str, str] = {}
+    flat = re.sub(r"[ 　]*\n[ 　]*", "", text)
+    structural = [(m.group(2), _TITLE_ROLE[re.sub(r"\s|審判長", "", m.group(1)) or "法官"]) for m in _SIGNED.finditer(text)]
+    structural += [(m.group(1), "檢察官") for m in _PROSECUTOR_SENTENCE.finditer(flat)]
+    for n, role in structural:
+        if "○" not in n and not any(n in p or p in n for p in party) and not _NOT_THIRD_PARTY.search(n):
+            found.setdefault(n, role)
+    for n in names:
+        if n in found:
+            continue
+        m = re.search("(" + _TITLE_RE + ")" + _SP + _GAP.join(map(re.escape, n)), text)
+        if m:
+            found[n] = _TITLE_ROLE[re.sub(r"\s", "", m.group(1))]
+    # 署名區：從署名那一行開頭到後面 60 字（同一行的其他名字、折到下一行的通譯等），不往前看，免得抓到本文最後一句的證人
+    windows = [text[m.start():m.end() + 60] for m in _SIGNATURE_LINE.finditer(text)]
+    for n in names:
+        if n not in found and any(re.search(_GAP.join(map(re.escape, n)), w) for w in windows):
+            found[n] = "司法人員"
+    out: Dict[str, List[str]] = {}
+    for n in by_appearance(list(found), text):
+        out.setdefault(found[n], []).append(n)
+    return out
 
 
 def _four_char_name(n: str) -> bool:
@@ -174,30 +270,35 @@ def allowed_names(cands: Iterable[str], df: Dict[str, int], prefix_name_docs: Di
 
 
 def third_parties(names: Iterable[str], text: str, parties: Dict[str, List[str]],
-                  allowed: Optional[set] = None) -> List[str]:
+                  allowed: Optional[set] = None, forced: Iterable[str] = ()) -> List[str]:
     """人名辨識的結果 → 要換成【關係人】的名字（依在全文出現的順序）。
-    當事人、當事人名字的一部分不算；allowed（出現件數不超過 MAX_DF 的名字）給了時只留裡面的。"""
+    當事人、當事人名字的一部分不算；allowed（出現件數不超過 MAX_DF 的名字）給了時只留裡面的。
+    forced：誤遮規則表 fix 換上的名字，人工確認過，不經過篩選。"""
+    names = list(names)
+    forced = [n for n in forced if n in names]
     party = [n for ns in parties.values() for n in ns]
-    kept = [n for n in candidate_names(names)
-            if (allowed is None or n in allowed) and not any(n in p or p in n for p in party)]
+    kept = [n for n in candidate_names(names) if allowed is None or n in allowed] + forced
+    kept = [n for n in dict.fromkeys(kept) if not any(n in p or p in n for p in party)]
     return by_appearance(kept, text, party)
 
 
-def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None) -> Dict:
+def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None, fixes: Path = FIXES_PATH) -> Dict:
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} 已經有檔案，不覆蓋；換一個 --out 或先移走")
     out.mkdir(parents=True, exist_ok=True)
     db = out / "cases.sqlite"
     n_cases = _copy_cases(src / "cases.sqlite", db)
-    found, allowed, n_others = {}, None, 0
+    found, allowed, n_others, n_officers = {}, None, 0, 0
+    rules = load_fixes(fixes) if ner is not None else []
     if ner is not None:
         found = read_names(ner)
+        fixed = {j: apply_fixes(v, j, rules) for j, v in found.items()}
         with closing(sqlite3.connect(f"file:{raw}?mode=ro", uri=True)) as r:
             missing = sum(1 for (j,) in r.execute("SELECT jid FROM full_text_raw") if j not in found)
             if missing:
                 raise SystemExit(f"{ner} 少了 {missing:,} 件的人名辨識結果，先用 retrieval.ner_criminal 補跑")
             # 名字要看在全部判決裡出現幾件：一般詞、藥名會出現在很多件
-            per_doc = [set(candidate_names(v)) for v in found.values()]
+            per_doc = [set(candidate_names(v)) for v, _ in fixed.values()]
             cands = set().union(*per_doc)
             prefixes = {n[:2] for n in cands}
             df = name_document_frequency(cands | prefixes, (t for (t,) in r.execute("SELECT text FROM full_text_raw")))
@@ -212,9 +313,16 @@ def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None) -> Dict:
             if row["row"] not in rows:
                 continue
             parties = party_lists(dict(row))
-            others = third_parties(found[row["jid"]], row["text"], parties, allowed) if ner is not None else []
+            officers, others = {}, []
+            if ner is not None:
+                names, forced = fixed[row["jid"]]
+                # 司法人員不看出現件數（法官、書記官的名字會出現在很多件判決），只要緊接職稱或在署名區
+                officers = officer_names(row["text"], candidate_names(names), parties)
+                done = {n for ns in officers.values() for n in ns}
+                others = [n for n in third_parties(names, row["text"], parties, allowed, forced) if n not in done]
             n_others += bool(others)
-            batch.append((row["row"], mask_by_parties(row["text"], parties, others)))
+            n_officers += bool(officers)
+            batch.append((row["row"], mask_by_parties(row["text"], parties, others, officers)))
             n += 1
             if len(batch) >= 2000:
                 o.executemany("INSERT INTO full_text VALUES (?, ?)", batch)
@@ -228,7 +336,8 @@ def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None) -> Dict:
                + (f"CKIP 人名辨識（{ner.name}）找到的其他人名→【關係人】（3–4 字、姓開頭、出現不超過 {MAX_DF} 件）"
                   if ner is not None else "不猜第三人"))
     meta.update({"name": name, "full_text_built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "full_text": {"n_cases": n, "n_cases_with_third_party": n_others,
+                 "full_text": {"n_cases": n, "n_cases_with_third_party": n_others, "n_cases_with_officers": n_officers,
+                               "fix_rules": len(rules),
                                "source": f"未遮名原文包（{raw.name}），cases 與 index 沿用 {SOURCE_NAME}",
                                "masking": masking}})
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -240,10 +349,13 @@ def build(raw: Path, src: Path, out: Path, ner: Optional[Path] = None) -> Dict:
         "多人時編號；身分證、電話、地址等照 mask() 的規則\n"
         + ("- 第三人：CKIP 人名辨識找到、不是當事人的名字換成【關係人】（先過民事 usable_person_names，"
            f"再只留 3–4 字、姓開頭、不含毒品法律用語、在全部判決出現不超過 {MAX_DF} 件的），"
-           f"{n_others:,} 件有；人名辨識漏掉的仍會留著\n" if ner is not None else
+           f"{n_others:,} 件有；人名辨識漏掉的仍會留著\n"
+           "- 司法人員：緊接職稱的名字換成【法官】【書記官】【檢察官】…，署名區其他的換成【司法人員】"
+           f"（{n_officers:,} 件）；誤遮規則表 retrieval/ner_fixes.tsv（{len(rules)} 條）\n" if ner is not None else
            "- 不猜第三人（被害人、證人、告訴人沒有欄位，會留著；法院公開時已經遮過的維持原樣）\n") +
         "- 內含判決內容，repo 一定要維持私人\n", encoding="utf-8")
-    return {"cases": n_cases, "full_text": n, "with_third_party": n_others, "out": str(out)}
+    return {"cases": n_cases, "full_text": n, "with_third_party": n_others, "with_officers": n_officers,
+            "fix_rules": len(rules), "out": str(out)}
 
 
 def main():
