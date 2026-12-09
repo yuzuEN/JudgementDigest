@@ -332,10 +332,19 @@ class Reasoning(BaseModel):
     items: List[ReasoningItem]
 
 
+class LiveReasoningResponse(BaseModel):
+    """POST／GET /judgments/civil/{case_id}/reasoning。status 多了 limited（使用者上限）、budget（今天的花費上限）。"""
+    status: str
+    reasoning: Optional[Reasoning] = None
+
+
 class Guide(BaseModel):
     case: SimilarCase
     paragraphs: List[GuideParagraph]
     criminal: Optional[CriminalGuide] = None   # 刑事導讀（全文分段）；民事用 paragraphs
-    reasoning: Optional[Reasoning] = None      # 民事「法院怎麼認定」：有標註的判決才有，沒有時是 null
+    reasoning: Optional[Reasoning] = None      # 「法院怎麼認定」：有標註的判決才有，沒有時是 null（刑事的 paragraph 對 criminal.paragraphs）
+    # 當場標註的狀態（backend/live_reasoning.py）：done／none（還沒標，前端可以 POST 開始）／pending／failed（可以再試）／
+    # empty（標完了但沒有可顯示的項目）／unavailable（功能沒開）。null：舊版後端，或沒有全文的刑事判決
+    reasoning_status: Optional[str] = None
     labeler: str
     mock: bool

@@ -11,6 +11,8 @@
      引文跨到下一段時（導讀段落是依長度切的，可能切在句子中間），parts 列出每一段要標的範圍
 同一標籤、範圍重疊的項目（例如「綜上」重述同一個結論）只留範圍較長的一筆。
 
+for_paragraphs()：刑事。刑事的標註單位就是導讀段落，匯出時存段落序號與段落內的位置，直接對回去。
+
 briefs()：相似判決列表與「可能的金額」分頁用的精簡版（不對段落，只回傳引文和完整原文），
 一次查列表裡的所有判決，沒有標註的判決不會出現在結果裡。
 """
@@ -85,6 +87,34 @@ def for_case(db: Optional[Path], case_id: int, court: str, paragraphs: List[Dict
         items.append({"label": label, "polarity": pol, "basis": basis, "quote": quote,
                       "paragraph": first["paragraph"], "start": first["start"], "end": first["end"], "parts": parts,
                       "_start": loc[0], "_end": loc[1]})
+    if not items:
+        return None
+    for it in (items := _dedupe(items)):
+        it.pop("_start"), it.pop("_end")
+    return {"labeler": f"llm-{meta.get('prompt_version', '')}", "manual_version": meta.get("manual_version", ""),
+            "items": items}
+
+
+def for_paragraphs(db: Optional[Path], case_id: int, paragraphs: List[Dict]) -> Optional[Dict]:
+    """刑事：guide_batch.export(domain="criminal") 的結果直接對到導讀段落（unit_idx 是段落序號、位置在段落裡）。
+    段落對不上（分段程式或原文包換過）就用 resolve_quote 在同一段重新找；找不到就略過。格式同 for_case。"""
+    if db is None or not Path(db).exists() or not paragraphs:
+        return None
+    with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
+        rows = con.execute("SELECT unit_idx, label, polarity, basis, quote, span_start, span_end FROM reasoning "
+                           "WHERE case_id = ? ORDER BY unit_idx, span_start", (case_id,)).fetchall()
+        meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
+    items = []
+    for idx, label, pol, basis, quote, start, end in rows:
+        if not 0 <= idx < len(paragraphs):
+            continue
+        loc = _locate(paragraphs[idx].get("text") or "", quote, label, start, end)
+        if loc is None:
+            continue
+        part = {"paragraph": idx, "start": loc[0], "end": loc[1]}
+        # 去重用的全域位置：段落序號在前，不同段落不會重疊
+        items.append({"label": label, "polarity": pol, "basis": basis, "quote": quote, **part, "parts": [part],
+                      "_start": idx * 10 ** 7 + loc[0], "_end": idx * 10 ** 7 + loc[1]})
     if not items:
         return None
     for it in (items := _dedupe(items)):

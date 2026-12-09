@@ -5,7 +5,8 @@ import { Card } from "@/components/ui/card";
 import type { CriminalGuideFunction, Guide } from "../api/types";
 import { MidLabels } from "../components/casey/MidLabels";
 import { Disclosure } from "../components/casey/Disclosure";
-import { InfoRow, OriginalLink } from "../components/casey/ReadingParts";
+import { InfoRow, JumpLinks, OriginalLink } from "../components/casey/ReadingParts";
+import { type LiveView, MarkedText, partIn, ReasoningCard, shownGroups } from "../components/casey/Reasoning";
 import { LoadingPanel } from "../components/casey/ResultTabs";
 import { InfoLink } from "../components/Common";
 import { SampleTag } from "../components/casey/Sample";
@@ -26,14 +27,21 @@ const FUNCTIONS: { id: Marked; label: string; on: string; swatch: string }[] = [
 ];
 const isMarked = (fn: CriminalGuideFunction): fn is Marked => fn !== "info" && fn !== "other";
 
-export default function CriminalReading({ guide, error, onRetry }: {
+/**
+ * 刑事判決導讀。「法院怎麼認定」的狀態與選取由 Reading 管（和民事共用當場標註與捲動）：
+ * reasoning 的 paragraph 是 criminal.paragraphs 的序號，段落的 id 是 para-序號。
+ */
+export default function CriminalReading({ guide, error, onRetry, live = null, onRetryLive, active = null, onSelect = () => {} }: {
   guide: Guide | null; error: string; onRetry: () => void;
+  live?: LiveView | null; onRetryLive?: () => void;
+  active?: number | null; onSelect?: (index: number) => void;
 }) {
   const [on, setOn] = useState<Record<Marked, boolean>>({ verdict: true, facts: true, evidence: true, court: true, laws: true, table: true });
   const detail = guide?.criminal;
   const paragraphs = detail?.paragraphs ?? [];
   const counts = paragraphs.reduce<Record<string, number>>((acc, p) => ({ ...acc, [p.function]: (acc[p.function] ?? 0) + 1 }), {});
   const shown = FUNCTIONS.filter((f) => counts[f.id]);
+  const activeItem = active === null ? null : guide?.reasoning?.items[active] ?? null;
 
   return (
     <Layout stage={7} scene={{ who: "explainer", line: "在導讀中，判決書會根據不同功能段落做顏色區分。" }}>
@@ -48,6 +56,8 @@ export default function CriminalReading({ guide, error, onRetry }: {
               <OriginalLink url={guide.case.url} caseNumber={guide.case.case_number} />
             </div>
           )}
+          {/* 手機捷徑：只跳到「法院怎麼認定」；沒有標註時不顯示 */}
+          {guide && shownGroups(guide.reasoning, "criminal").length > 0 && <JumpLinks links={[{ id: "reasoning-card", label: "法院怎麼認定" }]} />}
         </div>
 
         {error && <ErrorBox message={error} onRetry={onRetry} hint="請重新載入判決，或返回結果頁查看其他判決。" />}
@@ -91,9 +101,15 @@ export default function CriminalReading({ guide, error, onRetry }: {
                 </Card>
               )}
 
+              {detail?.source === "judgment" && (
+                <ReasoningCard reasoning={guide.reasoning} active={active} onSelect={onSelect} live={live} onRetry={onRetryLive}
+                  domain="criminal" />
+              )}
+
             </aside>
 
-            <Card className="min-w-0 flex-[999_1_500px] gap-4 px-[18px] sm:px-6.5" aria-labelledby="full-title">
+            <Card className={cn("min-w-0 flex-[999_1_500px] gap-4 px-[18px] sm:px-6.5", active !== null && "max-lg:pb-24")}
+              aria-labelledby="full-title">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 id="full-title" className="scroll-mt-4 text-xl font-bold">{detail?.source === "dataset" ? "犯罪事實" : "判決全文"}</h2>
                 {guide.mock && <SampleTag />}
@@ -118,11 +134,13 @@ export default function CriminalReading({ guide, error, onRetry }: {
                 return (
                   <Fragment key={i}>
                     {newPart && p.part !== "資料集節錄" && <h3 className="mt-4 border-t pt-5 text-lg font-bold">{p.part}</h3>}
-                    <section data-fn={p.function} data-on={f ? lit : undefined}
+                    <section id={`para-${i}`} data-fn={p.function} data-on={f ? lit : undefined}
                       className={cn("para flex flex-col gap-1.5 rounded-[12px] px-4 py-3.5 transition-colors motion-reduce:transition-none",
                         !f ? "text-muted-foreground" : lit ? f.on : "border border-dashed border-input bg-transparent")}>
                       <span className="text-sm font-extrabold tracking-[.06em]">{p.label}</span>
-                      <p className={cn("leading-loose phone:leading-relaxed break-words", p.pre && "whitespace-pre-wrap", p.function === "table" && "overflow-x-auto text-hint")}>{p.text}</p>
+                      <p className={cn("leading-loose phone:leading-relaxed break-words", p.pre && "whitespace-pre-wrap", p.function === "table" && "overflow-x-auto text-hint")}>
+                        <MarkedText text={p.text} item={partIn(activeItem, i)} />
+                      </p>
                     </section>
                   </Fragment>
                 );

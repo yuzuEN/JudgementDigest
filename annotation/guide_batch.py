@@ -11,6 +11,10 @@
     3. python -m annotation.guide_batch export                              # → guide.sqlite，後端讀這個
 之後要加判決：再跑一次 build（已有的判決和標註會保留），再跑 annotate（只會標新的單位）和 export。
 
+刑事（2026-12，網站當場標註用，backend/live_reasoning.py）：build_criminal 把判決導讀段落裡可以標的段落
+（sample_criminal.eligible：證據、論罪科刑段，判決本文，不含附件）整段當作標註單位，和刑事抽樣同一種單位；
+export(domain="criminal") 的 unit_idx 是導讀段落的序號、span 是在該段落裡的位置（刑事沒有「法院判斷段」可以對）。
+
 判決文字讀 retrieval_civil_v7（和後端導讀頁同一份；換版時要一起改），引文位置才對得上畫面上的文字。
 
 export 的規則：
@@ -36,6 +40,7 @@ import config  # noqa: E402
 from annotation.cues import quote_anchored  # noqa: E402
 from annotation.quotes import resolve_quote  # noqa: E402
 from annotation.sample import SCHEMA, split_case  # noqa: E402
+from annotation.sample_criminal import eligible, paragraphs_of, unit_row  # noqa: E402
 from annotation.spot_check import load_runs, majority, pick_version  # noqa: E402
 
 GUIDE_DIR = "annotation_guide_v1"
@@ -45,12 +50,12 @@ ANCHOR_REQUIRED = ("EV",)          # 匯出時引文必須通過規則十的標�
 GUIDE_SCHEMA = """
 CREATE TABLE reasoning (
     case_id   INTEGER,
-    unit_idx  INTEGER,   -- 第幾個論點單位
+    unit_idx  INTEGER,   -- 民事：第幾個論點單位；刑事：導讀段落的序號
     label     TEXT,
     polarity  TEXT,      -- EV 傾向、DAM 方向、CONCL 方向；其他 NULL
     basis     TEXT,      -- EV 的 basis（明示評價／依證據推論）
     quote     TEXT,      -- 模型寫的引文（可能含〔略〕）
-    span_start INTEGER,  -- 完整範圍在法院判斷段（sections.court）的起訖位置
+    span_start INTEGER,  -- 民事：完整範圍在法院判斷段（sections.court）的起訖位置；刑事：在該導讀段落裡的位置
     span_end   INTEGER
 );
 CREATE INDEX reasoning_case ON reasoning (case_id);
@@ -100,12 +105,48 @@ def build(cases_db: Path, out_db: Path, case_ids: list) -> dict:
     return {"added": added, "units": len(rows), "skipped": sorted(have & set(case_ids)), "missing": missing}
 
 
-def export(db: Path, out: Path, prompt_version: str = None) -> dict:
+CRIMINAL_BATCH = "criminal-guide"   # annotate.py 看到 criminal 開頭就用刑事的 prompt
+
+
+def build_criminal(cases_db: Path, out_db: Path, case_ids: list) -> dict:
+    """刑事：把指定判決可以標的導讀段落寫進 out_db 的 paragraphs 表（每段一個單位）。已在裡面的判決跳過。
+    missing：找不到判決或沒有全文；有全文但沒有可標段落的判決算 added、0 個單位（例如只有主文與事實的簡易判決）。"""
+    out_db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(f"file:{cases_db}?mode=ro", uri=True)) as src, closing(sqlite3.connect(out_db)) as out:
+        out.executescript(SCHEMA)
+        have = {r[0] for r in out.execute("SELECT DISTINCT case_id FROM paragraphs")}
+        next_id = (out.execute("SELECT MAX(sample_id) FROM paragraphs").fetchone()[0] or 0) + 1
+        rows, added, missing = [], [], []
+        for cid in case_ids:
+            if cid in have:
+                continue
+            paragraphs, charges, sentence = paragraphs_of(src, cid)
+            if not paragraphs:
+                missing.append(cid)
+                continue
+            for i in eligible(paragraphs):
+                u = unit_row(cid, paragraphs, i, charges, sentence)
+                rows.append((next_id, cid, u["para_idx"], u["n_paras"], u["position"], CRIMINAL_BATCH, u["category"],
+                             u["prev_text"], u["para_text"], u["next_text"], u["unit_start"], u["unit_end"],
+                             u["split_how"], u["outcome"], u["grant_ratio"]))
+                next_id += 1
+            added.append(cid)
+        out.executemany(
+            "INSERT INTO paragraphs (sample_id, case_id, para_idx, n_paras, position, batch, category, prev_text, "
+            "para_text, next_text, unit_start, unit_end, split_how, outcome, grant_ratio) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        out.commit()
+    return {"added": added, "units": len(rows), "skipped": sorted(have & set(case_ids)), "missing": missing}
+
+
+def export(db: Path, out: Path, prompt_version: str = None, domain: str = "civil") -> dict:
     """標註結果 → guide.sqlite（後端讀）。回傳 {判決數, 項目數, 各標籤數}。
     prompt_version 沒指定時：資料庫裡有目前的民事版本就用它，沒有就用最近一次標註的版本（v0.7 起：
-    民事改成 p6.1 後，網站現有的 annotation_guide_v1 仍是 p6.0，照樣匯得出來）。手冊版本從標註資料讀，不用程式裡的常數。"""
+    民事改成 p6.1 後，網站現有的 annotation_guide_v1 仍是 p6.0，照樣匯得出來）。手冊版本從標註資料讀，不用程式裡的常數。
+    domain="criminal"：刑事的版本號；EV 不篩規則十（刑事 EV 的抽查數字是不篩的：v0.11c–v0.14c 合併 89/99）。"""
+    anchor_required = ANCHOR_REQUIRED if domain == "civil" else ()
     with closing(sqlite3.connect(db)) as con:
-        manual_version, prompt_version = pick_version(con, "civil", prompt_version)
+        manual_version, prompt_version = pick_version(con, domain, prompt_version)
         units = {r[0]: r[1:] for r in con.execute(
             "SELECT sample_id, case_id, para_idx, unit_start, para_text FROM paragraphs")}
         runs = load_runs(con, prompt_version)
@@ -128,7 +169,7 @@ def export(db: Path, out: Path, prompt_version: str = None) -> dict:
                 continue
             for pol, sub, quote in quotes[(sid, run, label)]:
                 span = resolve_quote(quote, text, label)
-                if span is None or (label in ANCHOR_REQUIRED and not quote_anchored(label, quote)):
+                if span is None or (label in anchor_required and not quote_anchored(label, quote)):
                     continue
                 pol = None if (pol or "").startswith("INVALID:") else pol
                 sub = None if (sub or "").startswith("INVALID:") else sub
@@ -142,7 +183,7 @@ def export(db: Path, out: Path, prompt_version: str = None) -> dict:
         g.executescript(GUIDE_SCHEMA)
         g.executemany('INSERT INTO reasoning (case_id, unit_idx, label, polarity, basis, quote, span_start, span_end) '
                       "VALUES (?,?,?,?,?,?,?,?)", items)
-        meta = {"manual_version": manual_version, "prompt_version": prompt_version, "runs": str(n_runs),
+        meta = {"manual_version": manual_version, "prompt_version": prompt_version, "runs": str(n_runs), "domain": domain,
                 "source": str(db), "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         g.executemany("INSERT INTO meta VALUES (?, ?)", list(meta.items()))
         g.commit()

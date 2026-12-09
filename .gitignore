@@ -65,3 +65,6 @@ pr_body.md
 crawl_state_*.json
 crawl_state_*.json.tmp
 罪名頻率表.csv
+
+# 判決導讀當場標註的快取（backend/live_reasoning.py；含 API 回應，不進 Git）
+live/

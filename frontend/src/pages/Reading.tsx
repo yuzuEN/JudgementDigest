@@ -8,6 +8,7 @@ import type { Guide, GuideFunction } from "../api/types";
 import { Bar } from "../components/casey/Bars";
 import { OutcomeChip } from "../components/casey/OutcomeChip";
 import { MarkedText, partIn, ReasoningCard, shownGroups } from "../components/casey/Reasoning";
+import { useLiveReasoning } from "../components/casey/useLiveReasoning";
 import { MidLabels } from "../components/casey/MidLabels";
 import { Disclosure } from "../components/casey/Disclosure";
 import { InfoRow, JumpLinks, OriginalLink } from "../components/casey/ReadingParts";
@@ -30,6 +31,8 @@ const FUNCTIONS: { id: GuideFunction; label: string; on: string; swatch: string 
 
 const yuan = (n: number) => Math.round(n).toLocaleString("en-US");
 
+export { POLL_MS } from "../components/casey/useLiveReasoning";
+
 export default function Reading() {
   const { source = "civil", caseId = "" } = useParams();
   const [guide, setGuide] = useState<Guide | null>(null);
@@ -43,7 +46,12 @@ export default function Reading() {
     api.guide(source, Number(caseId)).then(setGuide).catch((e: Error) => setError(e.message));
   }, [source, caseId]);
   useEffect(load, [load]);
-  useEffect(() => setActive(null), [guide]);
+
+  // 當場標註「法院怎麼認定」（民事、刑事共用，見 useLiveReasoning）
+  const { live, retry: retryLive } = useLiveReasoning(source, Number(caseId), guide, setGuide);
+  // 換判決才清掉選取。不跟著 guide：當場標註的結果放進 guide 時，effect 比畫面晚一步，
+  // 結果剛出現就點下去的那一下會被清掉（測試在慢的機器上抓到）
+  useEffect(() => setActive(null), [source, caseId]);
   const activeItem = active === null ? null : guide?.reasoning?.items[active] ?? null;
   useEffect(() => {
     if (activeItem) document.getElementById(`para-${activeItem.paragraph}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
@@ -54,7 +62,9 @@ export default function Reading() {
   const style = (fn: GuideFunction) => FUNCTIONS.find((f) => f.id === fn)!;
   const resultPath = `/result/${source === "criminal" ? "criminal" : "civil"}?tab=cases`;
 
-  if (source === "criminal") return <CriminalReading guide={guide} error={error} onRetry={load} />;
+  if (source === "criminal") return (
+    <CriminalReading guide={guide} error={error} onRetry={load} live={live} onRetryLive={retryLive} active={active} onSelect={select} />
+  );
 
   return (
     <Layout stage={7} scene={{ who: "explainer", line: "在導讀中，判決書會根據不同功能段落做顏色區分。" }}>
@@ -123,7 +133,7 @@ export default function Reading() {
                 </div>
               </Card>
 
-              <ReasoningCard reasoning={guide.reasoning} active={active} onSelect={select} />
+              <ReasoningCard reasoning={guide.reasoning} active={active} onSelect={select} live={live} onRetry={retryLive} />
 
             </aside>
 
