@@ -15,7 +15,7 @@ API 文件（可以直接在網頁上試）：http://127.0.0.1:8000/docs
 | `main.py` | 路由（全部在 `/api` 底下） |
 | `schemas.py` | 輸入輸出格式；前端的 `frontend/src/api/types.ts` 和它一一對應 |
 | `civil_service.py` | 民事：讀模型與檢索資料，算勝訴機率、相似判決、金額範圍、證據對照、常見抗辯、判決導讀 |
-| `criminal_service.py` | 刑事：讀模型（`artifacts/criminal_v1`）與檢索資料（`artifacts/retrieval_criminal_v1`），算罪名、法條、刑度、相似判決；刑度有 ELECTRA 時用 ELECTRA（下半部 `CriminalTermService`），沒有時用 SVM；沒有模型檔時回傳示例資料 |
+| `criminal_service.py` | 刑事：讀模型（`artifacts/criminal_v1`）與檢索資料（`artifacts/retrieval_criminal_v2`，沒有時 `retrieval_criminal_v1`），算罪名、法條、刑度、相似判決；刑度有 ELECTRA 時用 ELECTRA（下半部 `CriminalTermService`），沒有時用 SVM；沒有模型檔時回傳示例資料 |
 | `followup.py` | 追問的固定題庫 |
 | `llm/` | LLM 追問，見下面的「LLM」 |
 | `quality.py` | 描述的品質檢查 |

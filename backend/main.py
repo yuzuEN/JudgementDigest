@@ -147,7 +147,7 @@ def create_app(settings: Optional[Settings] = None, live_client=None) -> FastAPI
     def criminal_predict(req: schemas.CriminalInput):
         """
         刑事：罪名、法條、刑度分布、相似判決。
-        模型 artifacts/criminal_v1（TF-IDF＋SVM）、檢索 artifacts/retrieval_criminal_v1；沒有模型時回傳示例資料（mock）。
+        模型 artifacts/criminal_v1（TF-IDF＋SVM）、檢索 artifacts/retrieval_criminal_v2（沒有時 v1）；沒有模型時回傳示例資料（mock）。
         刑度在 charges[].sentence（6 區間，含拘役、罰金）：有 artifacts/criminal_term 時用法律 ELECTRA，沒有時用 SVM。
         """
         return criminal.report(req.text)
