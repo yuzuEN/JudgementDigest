@@ -133,6 +133,7 @@ describe("刑事的當場標註", () => {
       .toEqual(["法律上怎麼認定", "證據怎麼評價", "刑度怎麼決定"]);
     expect(c).not.toHaveTextContent("坦承不諱」");                 // EXP 不顯示
     expect(c).toHaveTextContent("請特別對照原文");                  // EV 附註
+    expect(c.closest("aside")).toHaveClass("lg:self-stretch");     // 左欄要和全文一樣高，卡片才黏得住（同民事）
     expect(within(c).getByRole("link", { name: /刑度怎麼決定的說明/ })).toHaveAttribute("href", `/guide#${encodeURIComponent("刑度怎麼決定")}`);
     expect(calls.filter((x) => x.key === "POST /judgments/criminal/31/reasoning")).toHaveLength(1);
     await user.click(within(c).getByRole("button", { name: /審酌被告犯後坦承犯行/ }));

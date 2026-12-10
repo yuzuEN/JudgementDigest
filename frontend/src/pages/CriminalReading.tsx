@@ -64,7 +64,7 @@ export default function CriminalReading({ guide, error, onRetry, live = null, on
         {!guide && !error && <LoadingPanel>正在整理這件判決…</LoadingPanel>}
         {guide && (
           <div className="flex flex-wrap items-start gap-7">
-            <aside className="flex w-full min-w-0 flex-[1_1_280px] flex-col gap-4 sm:max-w-[360px]">
+            <aside className="flex w-full min-w-0 flex-[1_1_280px] flex-col gap-4 sm:max-w-[360px] lg:self-stretch">
               <Card className="gap-4 px-[18px] sm:px-6.5" aria-labelledby="criminal-basic-title">
                 <h2 id="criminal-basic-title" className="text-xl font-bold">判決資料</h2>
                 {/* 和「你填的資料」一樣：名稱在左、內容在右；罪名一個一個標籤直排 */}
