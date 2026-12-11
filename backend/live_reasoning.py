@@ -87,7 +87,7 @@ class LiveReasoning:
                  per_day: int = 150, per_device_hour: int = 10, usd_per_day: float = 20.0, case_workers: int = 3,
                  call_workers: int = 8, client=None, clock: Callable[[], float] = time.time):
         """client：anthropic.Anthropic() 或測試用的假 client；None 時有 ANTHROPIC_API_KEY 就自己建立。
-        domain：civil（cases_db 是 retrieval_civil 的 cases.sqlite）／criminal（retrieval_criminal_v1 的 cases.sqlite）。"""
+        domain：civil（cases_db 是 retrieval_civil 的 cases.sqlite）／criminal（網站讀的刑事檢索資料夾，retrieval.criminal.serving_dir，目前是 retrieval_criminal_v2）。"""
         self.domain = domain
         cfg = DOMAINS[domain]
         self.system, self.manual_version, self.prompt_version = cfg["system"], cfg["manual_version"], cfg["prompt_version"]
