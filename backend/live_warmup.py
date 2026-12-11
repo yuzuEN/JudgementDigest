@@ -32,7 +32,9 @@ def main():
     args = ap.parse_args()
 
     settings = Settings.from_env()
-    folder = (retrieval_build if args.domain == "civil" else retrieval_criminal).artifact_dir(settings.artifacts_dir)
+    # 刑事要和網站讀同一個資料夾（serving_dir：有 retrieval_criminal_v2 就用它），否則暖機標的是舊版全文
+    folder = (retrieval_build.artifact_dir(settings.artifacts_dir) if args.domain == "civil"
+              else retrieval_criminal.serving_dir(settings.artifacts_dir))
     cases_db = folder / "cases.sqlite"
     live_dir = live_dir_for(settings.live_dir, args.domain)
     live = LiveReasoning(live_dir, cases_db, domain=args.domain, runs=settings.live_runs, per_day=10 ** 6,
